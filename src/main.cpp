@@ -261,20 +261,55 @@ void update_clock()
   }
 }
 
+static volatile uint8_t last_disconnect_reason = 0; ///< Reason code of the last STA disconnect event (esp_wifi reason).
+static volatile uint32_t disconnect_count = 0;      ///< Number of STA disconnect events since boot.
+
+/**
+ * @brief Wi-Fi event callback; only stores the disconnect reason (no SD/logging here: runs in the event task).
+ */
+static void on_wifi_event(arduino_event_id_t event, arduino_event_info_t info)
+{
+  if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
+  {
+    last_disconnect_reason = info.wifi_sta_disconnected.reason;
+    disconnect_count = disconnect_count + 1;
+  }
+}
+
+/**
+ * @brief Writes Wi-Fi signal quality and heap state to the log (RSSI, channel, disconnect count/reason, free heap).
+ * @param why Short label of the situation that triggered the entry.
+ */
+static void log_wifi_status(const String& why)
+{
+  String msg = why + " | RSSI " + String(WiFi.RSSI()) + " dBm, ch " + String(WiFi.channel()) + ", disc " +
+               String((uint32_t)disconnect_count) + " (last reason " + String((uint8_t)last_disconnect_reason) + "), heap " +
+               String(ESP.getFreeHeap()) + " (min " + String(ESP.getMinFreeHeap()) + ")";
+  Logger::info("WIFI", msg);
+}
+
 /**
  * @brief LVGL timer callback that checks WiFi connectivity and triggers reconnection if lost.
  * @param timer Pointer to the LVGL timer that fired this callback.
  */
 static void wifi_watchdog(lv_timer_t* timer)
 {
+  static uint8_t status_tick = 0;
   if (state == State::AP || state == State::welcome_screen || state == State::alarm)
   {
     return;
   }
   if (WiFi.status() != WL_CONNECTED)
   {
-    Logger::warn("WIFI", "Connection lost, reconnecting...");
+    log_wifi_status("Connection lost, reconnecting");
     WiFi.reconnect();
+    return;
+  }
+  // Watchdog runs every 2 min; log signal quality every 10 min to keep the log small.
+  if (++status_tick >= 5)
+  {
+    status_tick = 0;
+    log_wifi_status("status");
   }
 }
 
@@ -372,7 +407,7 @@ static void update_date(lv_timer_t* timer)
     http_fail_counter++;
     if (http_fail_counter >= 5)
     {
-      Logger::warn("WIFI", "Consecutive HTTP failures, reconnecting...");
+      log_wifi_status("Consecutive HTTP failures, reconnecting");
       WiFi.reconnect();
       http_fail_counter = 0;
     }
@@ -478,7 +513,10 @@ static void init_wifi()
   }
 
   Serial.println("SSID ustawione, lacze jako STA");
+  WiFi.onEvent(on_wifi_event);
   WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false); // modem sleep adds latency and packet loss (ping); the device is mains powered
+  WiFi.setAutoReconnect(true);
   WiFi.begin(wifi_config.ssid.c_str(), wifi_config.pass.c_str());
   unsigned long wifi_start = millis();
   while (WiFi.status() != WL_CONNECTED && millis() - wifi_start < 60000)
@@ -492,6 +530,7 @@ static void init_wifi()
     Serial.println("WiFi connected");
     Serial.print("IP:");
     Serial.println(WiFi.localIP());
+    log_wifi_status("connected");
     state = State::welcome_screen;
     return;
   }
