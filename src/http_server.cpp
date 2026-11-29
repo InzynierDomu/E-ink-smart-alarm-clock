@@ -263,6 +263,14 @@ String HttpServer::buildWifiSection()
   html += R"rawHTML(
         <div class="section">
             <div class="section-title">📡 WiFi</div>
+)rawHTML";
+  if (wifi_error_.length() > 0)
+  {
+    html += "<p style=\"color:#fca5a5;margin-bottom:16px;\">⚠️ Ostatnia próba połączenia nieudana. ";
+    html += wifi_error_;
+    html += "</p>";
+  }
+  html += R"rawHTML(
             <div class="form-row">
                 <label class="form-label">SSID</label>
                 <input type="text" name="ssid" value=")rawHTML";

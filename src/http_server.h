@@ -54,6 +54,8 @@ class HttpServer
   bool get_highlight_ongoing() const { return highlight_ongoing_; }
   void set_show_next_day_after_noon(bool enabled) { show_next_day_after_noon_ = enabled; }
   bool get_show_next_day_after_noon() const { return show_next_day_after_noon_; }
+  /// Message about the last failed Wi-Fi connection, shown on the config page. Must not contain user data.
+  void set_wifi_error(const String& message) { wifi_error_ = message; }
 
   private:
   WebServer& server_;
@@ -68,6 +70,7 @@ class HttpServer
   bool alarm_auto_stop_ = false;
   bool highlight_ongoing_ = false;
   bool show_next_day_after_noon_ = false;
+  String wifi_error_;
 
   String buildWifiSection();
   // String buildTimezoneSection();

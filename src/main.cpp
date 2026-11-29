@@ -25,6 +25,7 @@
 #include "weather_controller.h"
 #include "weather_model.h"
 #include "weather_view.h"
+#include "wifi_diag.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -498,6 +499,69 @@ static void start_ap_mode()
 }
 
 /**
+ * @brief Collects data about a failed STA connection (disconnect reason, network scan) and logs it with a hint.
+ *        SSID and password are never written to the log, only their lengths.
+ * @param config Wi-Fi credentials used for the failed attempt.
+ */
+static void diagnose_wifi_failure(const Wifi_Config& config)
+{
+  const uint8_t reason = last_disconnect_reason; // read first: our own disconnect() raises a new event
+  const bool ssid_spaces = config.ssid.startsWith(" ") || config.ssid.endsWith(" ");
+  const bool pass_spaces = config.pass.startsWith(" ") || config.pass.endsWith(" ");
+  Logger::warn("WIFI", "Connect failed: reason " + String(reason) + ", ssid len " + String(config.ssid.length()) +
+                           (ssid_spaces ? " (outer space)" : "") + ", pass len " + String(config.pass.length()) +
+                           (pass_spaces ? " (outer space)" : ""));
+
+  WiFi.disconnect();
+  delay(100);
+  const int count = WiFi.scanNetworks(false, true);
+
+  wifi_diag::Network_match match = count < 0 ? wifi_diag::Network_match::scan_failed : wifi_diag::Network_match::not_found;
+  int rssi = 0;
+  int channel = 0;
+  int auth = 0;
+  String wanted = config.ssid;
+  wanted.trim();
+  for (int i = 0; i < count; ++i)
+  {
+    String name = WiFi.SSID(i);
+    if (name == config.ssid)
+    {
+      // several access points may share a name: report the strongest one
+      if (match != wifi_diag::Network_match::found || WiFi.RSSI(i) > rssi)
+      {
+        rssi = WiFi.RSSI(i);
+        channel = WiFi.channel(i);
+        auth = static_cast<int>(WiFi.encryptionType(i));
+      }
+      match = wifi_diag::Network_match::found;
+    }
+    else if (match == wifi_diag::Network_match::not_found)
+    {
+      name.trim();
+      if (name.equalsIgnoreCase(wanted))
+        match = wifi_diag::Network_match::similar_name;
+    }
+  }
+  WiFi.scanDelete();
+
+  String scan;
+  if (match == wifi_diag::Network_match::found)
+    scan = "Scan: network visible, RSSI " + String(rssi) + " dBm, ch " + String(channel) + ", auth " + String(auth);
+  else if (match == wifi_diag::Network_match::scan_failed)
+    scan = "Scan failed: " + String(count);
+  else if (match == wifi_diag::Network_match::similar_name)
+    scan = "Scan: only a similar name visible (" + String(count) + " networks)";
+  else
+    scan = "Scan: network not visible (" + String(count) + " networks)";
+  Logger::warn("WIFI", scan);
+
+  const char* hint = wifi_diag::failure_hint(reason, match, rssi);
+  Logger::warn("WIFI", hint);
+  httpServer.set_wifi_error(hint);
+}
+
+/**
  * @brief Connects to Wi-Fi in STA mode using stored credentials, or falls back to AP mode on timeout or missing SSID.
  */
 static void init_wifi()
@@ -536,6 +600,7 @@ static void init_wifi()
   }
 
   Logger::warn("WIFI", "Connection timeout, falling back to AP mode");
+  diagnose_wifi_failure(wifi_config);
   start_ap_mode();
 }
 
