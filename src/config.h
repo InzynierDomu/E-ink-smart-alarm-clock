@@ -23,7 +23,6 @@ constexpr uint16_t screen_width = 792; ///< E-ink display width in pixels.
 constexpr uint16_t screen_height = 272; ///< E-ink display height in pixels.
 constexpr uint16_t lv_buffer = ((screen_width * screen_height / 8) + 8); ///< LVGL draw buffer size in bytes.
 
-const String config_path = "/config.json"; ///< Path to the configuration file on the SD card.
 
 const String audio_path = "/ringtone.wav"; ///< Path to the alarm audio file on the SD card.
 
@@ -35,7 +34,7 @@ constexpr unsigned long btn_debounce_ms = 75; ///< Button debounce time in milli
 constexpr uint8_t reset_press_count_threshold = 5; ///< Number of presses required to trigger a config reset.
 constexpr unsigned long reset_window_ms = 10000; ///< Time window in ms within which reset presses must occur.
 
-const String version = "1.3.4-diag2"; ///< Firmware version string.
+const String version = "1.3.4-diag3"; ///< Firmware version string.
 
 constexpr uint8_t day_part_morning_from = 6; ///< Hour from which morning starts; before this hour the night part is shown.
 constexpr uint8_t day_part_morning_until = 10; ///< Hour (exclusive) until which the morning weather part is shown.

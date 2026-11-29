@@ -16,11 +16,13 @@
 #include "clock_model.h"
 #include "clock_view.h"
 #include "config.h"
+#include "config_storage.h"
 #include "firmware_update.h"
 #include "http_server.h"
 #include "logger.h"
 #include "lvgl.h"
 #include "screen.h"
+#include "sd_config_fs.h"
 #include "ui/ui.h"
 #include "weather_controller.h"
 #include "weather_model.h"
@@ -162,21 +164,28 @@ void audioTask(void* pvParameters)
  */
 void read_config()
 {
-  File file = SD.open(config::config_path, "r");
-  if (!file)
+  Sd_config_fs sd_fs;
+  std::string content;
+  const config_storage::Source source = config_storage::load(sd_fs, content);
+  if (source == config_storage::Source::no_file)
   {
     Serial.println("error, no config file");
     return;
   }
-  String jsonData;
-  while (file.available())
+  if (source == config_storage::Source::corrupted)
   {
-    jsonData += (char)file.read();
+    Logger::error("CONFIG", "config.json and backup are damaged, check the SD card");
+    httpServer.set_config_warning("Konfiguracja na karcie SD jest uszkodzona. Wpisz ją ponownie, a jeśli błąd wróci, wymień kartę.");
+    return;
   }
-  file.close();
+  if (source == config_storage::Source::backup)
+  {
+    Logger::warn("CONFIG", "config.json damaged or missing, using the backup");
+    httpServer.set_config_warning("Plik konfiguracji był uszkodzony, wczytano poprzednią kopię. Sprawdź ustawienia i zapisz.");
+  }
 
   JsonDocument doc;
-  DeserializationError error = deserializeJson(doc, jsonData);
+  DeserializationError error = deserializeJson(doc, content.c_str());
   if (error)
   {
     Serial.print("Błąd parsowania JSON: ");
@@ -798,30 +807,21 @@ bool check_reset_sequence()
  */
 void clear_config()
 {
+  Sd_config_fs sd_fs;
+  std::string content;
+  config_storage::load(sd_fs, content); // empty when there is nothing usable
   JsonDocument doc;
-  File rf = SD.open(config::config_path, "r");
-  if (rf)
-  {
-    String json;
-    while (rf.available())
-      json += (char)rf.read();
-    rf.close();
-    deserializeJson(doc, json); // ignore parse errors — fields will just be absent
-  }
+  deserializeJson(doc, content.c_str()); // ignore errors, fields will just be absent
   doc["ssid"] = "";
   doc["pass"] = "";
 
-  File file = SD.open(config::config_path, "w");
-  if (file)
-  {
-    serializeJson(doc, file);
-    file.close();
+  std::string cleared;
+  serializeJson(doc, cleared);
+  // saved twice so that the backup cannot bring the old Wi-Fi credentials back
+  if (config_storage::save(sd_fs, cleared) && config_storage::save(sd_fs, cleared))
     Serial.println("Config cleared (WiFi credentials only)");
-  }
   else
-  {
-    Serial.println("Failed to clear config file");
-  }
+    Logger::error("CONFIG", "Failed to clear Wi-Fi credentials, check the SD card");
 }
 
 void loop()

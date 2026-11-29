@@ -64,6 +64,8 @@ Video about device [video](https://youtu.be/p92zGk0prb8)
 5. Fill in the configuration form (see sections below) and click **Save**.
 6. The device will restart and connect to your home Wi-Fi.
 
+The configuration is stored with a checksum (`config.crc`) and a backup copy (`config.bak`). If you edit `config.json` by hand, delete `config.crc`, otherwise the previous copy will be loaded.
+
 To reset the configuration at any time, press the button **5 times within 10 seconds** — the device will clear the config and restart in AP mode.
 
 ### Configuration fields

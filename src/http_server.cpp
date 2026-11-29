@@ -8,6 +8,7 @@
 #include "config.h"
 #include "config_page_style.h"
 #include "logger.h"
+#include "sd_config_fs.h"
 
 #include <ArduinoJson.h>
 #include <SD.h>
@@ -264,6 +265,12 @@ String HttpServer::buildWifiSection()
         <div class="section">
             <div class="section-title">📡 WiFi</div>
 )rawHTML";
+  if (config_warning_.length() > 0)
+  {
+    html += "<p style=\"color:#fca5a5;margin-bottom:16px;\">⚠️ ";
+    html += config_warning_;
+    html += "</p>";
+  }
   if (wifi_error_.length() > 0)
   {
     html += "<p style=\"color:#fca5a5;margin-bottom:16px;\">⚠️ Ostatnia próba połączenia nieudana. ";
@@ -748,7 +755,8 @@ void HttpServer::handleSave()
   updateConfigFromRequest(doc);
   if (!saveConfigJson(doc))
   {
-    server_.send(500, "text/plain", "Blad zapisu config");
+    Logger::error("CONFIG", "Config save failed, check the SD card");
+    server_.send(500, "text/plain", "Blad zapisu config - sprawdz karte SD. Poprzednie ustawienia zostaly zachowane.");
     return;
   }
   Logger::info("BOOT", "Config saved via web, restarting");
@@ -764,38 +772,26 @@ void HttpServer::handleSave()
  */
 bool HttpServer::loadConfigJson(JsonDocument& doc)
 {
-  File file = SD.open(config::config_path, "r");
-  if (!file)
-    return true; // brak pliku — zacznij od pustego doca
-  String jsonData;
-  while (file.available())
-    jsonData += (char)file.read();
-  file.close();
-  if (jsonData.length() == 0)
-    return true; // pusty plik — zacznij od pustego doca
-  DeserializationError err = deserializeJson(doc, jsonData);
-  return !err;
+  Sd_config_fs sd_fs;
+  std::string content;
+  config_storage::load(sd_fs, content);
+  // with no usable file start from an empty document, so that saving the form repairs the configuration
+  if (!content.empty() && deserializeJson(doc, content.c_str()))
+    return false;
+  return true;
 }
 
 /**
- * @brief Saves the JSON configuration document to the SD card.
+ * @brief Saves the JSON configuration document to the SD card, keeping the previous one as a backup.
  * @param doc Reference to the JSON document containing the configuration to save.
- * @return true if saving succeeded, false on error.
+ * @return true if the data was written and verified, false on error.
  */
 bool HttpServer::saveConfigJson(const JsonDocument& doc)
 {
-  if (SD.exists(config::config_path))
-    SD.remove(config::config_path);
-  File file = SD.open(config::config_path, FILE_WRITE);
-  if (!file)
-  {
-    Serial.println("saveConfigJson: nie mozna otworzyc pliku do zapisu");
-    return false;
-  }
-  size_t written = serializeJson(doc, file);
-  file.close();
-  Serial.printf("saveConfigJson: zapisano %u bajtow\n", written);
-  return written > 0;
+  Sd_config_fs sd_fs;
+  std::string content;
+  serializeJson(doc, content);
+  return config_storage::save(sd_fs, content);
 }
 
 /**
