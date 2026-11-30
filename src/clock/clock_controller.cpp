@@ -5,6 +5,7 @@
 
 #include "clock_controller.h"
 #include "../logger.h"
+#include <esp_sntp.h>
 
 /**
  * @brief Initializes the controller with pointers to the view and model.
@@ -18,62 +19,85 @@ Clock_controller::Clock_controller(Clock_view* _view, Clock_model* _model)
   last_day = -1;
 }
 
+static volatile bool ntp_sync_received = false; ///< Set by the SNTP task when a server answered.
+
+static void on_ntp_sync(struct timeval*)
+{
+  ntp_sync_received = true;
+}
+
 /**
- * @brief Initializes the clock by synchronizing time from NTP and setting the DS1307 RTC.
+ * @brief (Re)starts SNTP, which sends a new request to the time server, and sets the time zone.
+ */
+void Clock_controller::start_ntp()
+{
+  ntp_sync_received = false;
+  sntp_set_time_sync_notification_cb(on_ntp_sync);
+  configTime(0, 0, config::time_server);
+  setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
+  tzset();
+  ntp_monitor.request(millis());
+}
+
+/**
+ * @brief Initializes the RTC and waits a few seconds for NTP. Without an answer the RTC keeps its time.
  */
 void Clock_controller::setup_clock()
 {
   // Wifi_Config wifi_config;
   // model->get_wifi_config(wifi_config);
-  configTime(0, 0, config::time_server);
-  setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
-  tzset();
-
-  tm time_info;
-  if (!getLocalTime(&time_info))
-  {
-    Serial.println("Błąd pobierania czasu!");
-  }
-  else
-  {
-    Serial.println("Czas pobrany z NTP:");
-    Serial.printf("%04d-%02d-%02d %02d:%02d:%02d\n",
-                  time_info.tm_year + 1900,
-                  time_info.tm_mon + 1,
-                  time_info.tm_mday,
-                  time_info.tm_hour,
-                  time_info.tm_min,
-                  time_info.tm_sec);
-  }
-
   Wire.begin(config::sda_pin, config::scl_pin);
 
   if (!rtc.begin())
   {
     Serial.println("Couldn't find RTC");
   }
-  DateTime dt(time_info.tm_year + 1900, time_info.tm_mon + 1, time_info.tm_mday, time_info.tm_hour, time_info.tm_min, time_info.tm_sec);
-  rtc.adjust(dt);
+
+  start_ntp();
+  const unsigned long start = millis();
+  while (!ntp_sync_received && millis() - start < 5000)
+    delay(10);
+  poll_ntp();
 }
 
 /**
- * @brief Re-fetches time from NTP and updates the RTC. Assumes Wi-Fi is connected and Wire already initialized.
+ * @brief Requests a new NTP synchronization without blocking; poll_ntp() updates the RTC when the server answers.
+ *        Assumes Wi-Fi is connected and Wire already initialized.
  */
 void Clock_controller::sync_ntp_to_rtc()
 {
-  configTime(0, 0, config::time_server);
-  setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
-  tzset();
-  tm time_info;
-  if (!getLocalTime(&time_info))
+  start_ntp();
+}
+
+/**
+ * @brief Copies the time to the RTC after a confirmed NTP answer (requested or periodic) and logs missing answers.
+ */
+void Clock_controller::poll_ntp()
+{
+  const bool received = ntp_sync_received;
+  if (received)
+    ntp_sync_received = false;
+
+  switch (ntp_monitor.poll(received, millis()))
   {
-    Logger::warn("NTP", "Failed to get time from NTP during nightly sync");
-    return;
+    case Ntp_monitor::Event::synced:
+    {
+      const time_t now = time(nullptr);
+      tm time_info;
+      localtime_r(&now, &time_info);
+      rtc.adjust(DateTime(time_info.tm_year + 1900, time_info.tm_mon + 1, time_info.tm_mday, time_info.tm_hour, time_info.tm_min,
+                          time_info.tm_sec));
+      char text[32];
+      snprintf(text, sizeof(text), "Server answered: %02d:%02d:%02d", time_info.tm_hour, time_info.tm_min, time_info.tm_sec);
+      Logger::info("NTP", text);
+      break;
+    }
+    case Ntp_monitor::Event::no_response:
+      Logger::warn("NTP", "No answer from the time server, RTC not changed");
+      break;
+    default:
+      break;
   }
-  DateTime dt(time_info.tm_year + 1900, time_info.tm_mon + 1, time_info.tm_mday,
-               time_info.tm_hour, time_info.tm_min, time_info.tm_sec);
-  rtc.adjust(dt);
-  Logger::info("NTP", "Nightly sync OK: " + String(time_info.tm_hour) + ":" + String(time_info.tm_min));
 }
 
 /**

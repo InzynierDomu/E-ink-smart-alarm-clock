@@ -576,12 +576,54 @@ String HttpServer::buildLogsSection()
   <div class="section">
     <div class="section-title">📋 Logi</div>
     <div class="form-row" style="gap:8px; flex-wrap:wrap;">
-      <a href="/logs" download="logs.txt"><button type="button">Pobierz logi</button></a>
+      <button type="button" id="logs-btn" onclick="downloadLogs()">Pobierz logi</button>
       <form method="POST" action="/logs/clear" style="margin:0;">
         <button type="submit" style="width:auto; padding-left:24px; padding-right:24px;" onclick="return confirm('Wyczyścić plik logów?')">Wyczyść logi</button>
       </form>
     </div>
+    <div id="logs-status" style="font-size:14px;color:#94a3b8;"></div>
   </div>
+  <div id="logs-overlay" class="upload-overlay">
+    <div class="spinner"></div>
+    <div class="overlay-text">Przygotowuję logi&hellip;<br>To może potrwać kilkanaście sekund, nie odświeżaj strony.</div>
+  </div>
+  <script>
+  function downloadLogs() {
+    var btn = document.getElementById('logs-btn'),
+        status = document.getElementById('logs-status'),
+        overlay = document.getElementById('logs-overlay');
+    function done(message) {
+      overlay.classList.remove('active');
+      btn.disabled = false;
+      status.textContent = message;
+    }
+    btn.disabled = true;
+    status.textContent = '';
+    overlay.classList.add('active');
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', '/logs');
+    xhr.responseType = 'blob';
+    xhr.timeout = 60000;
+    xhr.onload = function () {
+      if (xhr.status !== 200) {
+        done('Nie udało się pobrać logów (błąd ' + xhr.status + ').');
+        return;
+      }
+      var url = URL.createObjectURL(xhr.response);
+      var link = document.createElement('a');
+      link.href = url;
+      link.download = 'logs.txt';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(function () { URL.revokeObjectURL(url); }, 10000);
+      done('Logi pobrane.');
+    };
+    xhr.onerror = function () { done('Błąd połączenia. Spróbuj ponownie.'); };
+    xhr.ontimeout = function () { done('Budzik nie odpowiedział w ciągu minuty. Spróbuj ponownie.'); };
+    xhr.send();
+  }
+  </script>
   )rawHTML";
   return html;
 }
