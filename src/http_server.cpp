@@ -603,7 +603,7 @@ String HttpServer::buildLogsSection()
     var xhr = new XMLHttpRequest();
     xhr.open('GET', '/logs');
     xhr.responseType = 'blob';
-    xhr.timeout = 60000;
+    xhr.timeout = 180000;
     xhr.onload = function () {
       if (xhr.status !== 200) {
         done('Nie udało się pobrać logów (błąd ' + xhr.status + ').');
@@ -620,7 +620,7 @@ String HttpServer::buildLogsSection()
       done('Logi pobrane.');
     };
     xhr.onerror = function () { done('Błąd połączenia. Spróbuj ponownie.'); };
-    xhr.ontimeout = function () { done('Budzik nie odpowiedział w ciągu minuty. Spróbuj ponownie.'); };
+    xhr.ontimeout = function () { done('Budzik nie odpowiedział w ciągu 3 minut. Spróbuj ponownie.'); };
     xhr.send();
   }
   </script>
@@ -639,26 +639,25 @@ void HttpServer::handleLogs()
     return;
   }
 
-  String content;
-  if (xSemaphoreTake(g_sd_mutex, pdMS_TO_TICKS(5000)) == pdTRUE)
+  if (xSemaphoreTake(g_sd_mutex, pdMS_TO_TICKS(5000)) != pdTRUE)
   {
-    File f = SD.open(Logger::path(), "r");
-    if (f)
-    {
-      content = f.readString();
-      f.close();
-    }
-    xSemaphoreGive(g_sd_mutex);
-  }
-
-  if (content.isEmpty())
-  {
-    server_.send(500, "text/plain; charset=utf-8", "Nie można odczytać pliku logów.");
+    server_.send(500, "text/plain; charset=utf-8", "Karta SD jest zajęta, spróbuj ponownie.");
     return;
   }
 
-  server_.sendHeader("Content-Disposition", "attachment; filename=\"logs.txt\"");
-  server_.send(200, "text/plain; charset=utf-8", content);
+  File f = SD.open(Logger::path(), "r");
+  if (f && f.size() > 0)
+  {
+    server_.sendHeader("Content-Disposition", "attachment; filename=\"logs.txt\"");
+    server_.streamFile(f, "text/plain; charset=utf-8");
+  }
+  else
+  {
+    server_.send(500, "text/plain; charset=utf-8", "Nie można odczytać pliku logów.");
+  }
+  if (f)
+    f.close();
+  xSemaphoreGive(g_sd_mutex);
 }
 
 /**

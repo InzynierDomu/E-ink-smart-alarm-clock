@@ -81,10 +81,16 @@ bool Calendar_controller::fetch_ical(const String& ical_url, bool is_alarm, cons
     return false;
   }
 
+  const unsigned long request_start = millis();
   int httpCode = http.GET();
   if (httpCode != 200)
   {
-    Logger::error(tag, "Proxy HTTP " + String(httpCode));
+    String detail = "Proxy HTTP " + String(httpCode) + " after " + String(millis() - request_start) + " ms";
+    char tls_text[64];
+    const int tls_error = wifiClient.lastError(tls_text, sizeof(tls_text));
+    if (httpCode < 0 && tls_error != 0) // may be left over from an earlier request if this one failed before TLS
+      detail += ", last TLS error " + String(tls_error) + " " + tls_text;
+    Logger::error(tag, detail);
     http.end();
     return false;
   }

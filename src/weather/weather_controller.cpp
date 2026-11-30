@@ -47,11 +47,12 @@ bool Weather_controller::fetch_weather_day(DateTime& now, size_t day_index)
   http.setConnectTimeout(8000);
   http.setTimeout(9000);
   http.begin(serverPath.c_str());
+  const unsigned long request_start = millis();
   int code = http.GET();
 
   if (code != HTTP_CODE_OK)
   {
-    Logger::error("OWM", "HTTP " + String(code) + " for day+" + String(day_index));
+    Logger::error("OWM", "HTTP " + String(code) + " for day+" + String(day_index) + " after " + String(millis() - request_start) + " ms");
     http.end();
     if (day_index == 0)
       check_day_part(now);

@@ -21,6 +21,7 @@
 #include "http_server.h"
 #include "logger.h"
 #include "lvgl.h"
+#include "net_check.h"
 #include "screen.h"
 #include "sd_config_fs.h"
 #include "ui/ui.h"
@@ -28,6 +29,8 @@
 #include "weather_model.h"
 #include "weather_view.h"
 #include "wifi_diag.h"
+#include "wifi_event_queue.h"
+#include "wifi_reconnect_policy.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -90,7 +93,7 @@ static int owm_day0_counter = 7;    ///< Counter for OWM day+0 fetch, offset 2 t
 static int owm_day1_counter = 6;    ///< Counter for OWM day+1 fetch, offset 3 ticks from events.
 static int owm_day2_counter = 5;    ///< Counter for OWM day+2 fetch, offset 4 ticks from events.
 static int ha_counter = 4;          ///< Counter for Home Assistant weather fetch, offset 5 ticks from events.
-static uint8_t http_fail_counter = 0; ///< Consecutive HTTP fetch failures; triggers WiFi reconnect at threshold.
+static uint8_t http_fail_counter = 0; ///< Consecutive failed fetch minutes; a network check runs at the threshold.
 
 static uint8_t reset_press_count = 0; ///< Number of button presses counted within the reset window.
 static unsigned long reset_window_start = 0; ///< Timestamp when the current reset press window started (ms).
@@ -273,16 +276,93 @@ void update_clock()
 
 static volatile uint8_t last_disconnect_reason = 0; ///< Reason code of the last STA disconnect event (esp_wifi reason).
 static volatile uint32_t disconnect_count = 0;      ///< Number of STA disconnect events since boot.
+static volatile bool wifi_link_up = false;          ///< Between "got IP" and the next disconnect.
+static Wifi_event_queue wifi_events;                ///< Events waiting to be written to the log.
+static portMUX_TYPE wifi_events_lock = portMUX_INITIALIZER_UNLOCKED;
+static Wifi_reconnect_policy reconnect_policy;
+static uint16_t fetch_ok_total = 0;     ///< Successful fetches since the last status entry.
+static uint16_t fetch_failed_total = 0; ///< Failed fetches since the last status entry.
 
 /**
- * @brief Wi-Fi event callback; only stores the disconnect reason (no SD/logging here: runs in the event task).
+ * @brief Wi-Fi event callback; only stores the event (no SD/logging here: runs in the event task).
  */
 static void on_wifi_event(arduino_event_id_t event, arduino_event_info_t info)
 {
+  Wifi_event entry = {static_cast<uint32_t>(millis()), false, 0};
   if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED)
   {
-    last_disconnect_reason = info.wifi_sta_disconnected.reason;
+    entry.reason = info.wifi_sta_disconnected.reason;
+    last_disconnect_reason = entry.reason;
     disconnect_count = disconnect_count + 1;
+    wifi_link_up = false;
+  }
+  else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP)
+  {
+    entry.connected = true;
+    wifi_link_up = true;
+  }
+  else
+  {
+    return;
+  }
+  portENTER_CRITICAL(&wifi_events_lock);
+  wifi_events.push(entry);
+  portEXIT_CRITICAL(&wifi_events_lock);
+}
+
+/**
+ * @brief Writes the queued Wi-Fi events to the log: every disconnect with its reason and how long the link was down.
+ */
+static void log_wifi_events()
+{
+  static bool down = false;
+  static uint32_t down_since_ms = 0;
+  Wifi_event event;
+  Wifi_event next;
+
+  while (true)
+  {
+    portENTER_CRITICAL(&wifi_events_lock);
+    const bool found = wifi_events.pop(event);
+    uint16_t repeats = 1;
+    // identical disconnects waiting one after another become one line
+    while (found && !event.connected && wifi_events.peek(next) && !next.connected && next.reason == event.reason)
+    {
+      wifi_events.pop(next);
+      ++repeats;
+    }
+    const uint32_t dropped = wifi_events.take_dropped();
+    portEXIT_CRITICAL(&wifi_events_lock);
+
+    if (dropped > 0)
+      Logger::warn("WIFI", String(dropped) + " events not logged (queue full)");
+    if (!found)
+      return;
+
+    const uint32_t age_s = (millis() - event.at_ms) / 1000;
+    String msg;
+    if (event.connected)
+    {
+      msg = "Link up, IP " + WiFi.localIP().toString();
+      if (down)
+        msg += ", down for " + String((event.at_ms - down_since_ms) / 1000) + " s";
+      down = false;
+    }
+    else
+    {
+      msg = "Disconnect reason " + String(event.reason) + " (" +
+            WiFi.disconnectReasonName(static_cast<wifi_err_reason_t>(event.reason)) + ")";
+      if (repeats > 1)
+        msg += " x" + String(repeats);
+      if (!down)
+      {
+        down = true;
+        down_since_ms = event.at_ms;
+      }
+    }
+    if (age_s > 1)
+      msg += ", " + String(age_s) + " s ago";
+    Logger::info("WIFI", msg);
   }
 }
 
@@ -299,7 +379,7 @@ static void log_wifi_status(const String& why)
 }
 
 /**
- * @brief LVGL timer callback that checks WiFi connectivity and triggers reconnection if lost.
+ * @brief LVGL timer callback: logs the status and forces a reconnect only when the link stays down.
  * @param timer Pointer to the LVGL timer that fired this callback.
  */
 static void wifi_watchdog(lv_timer_t* timer)
@@ -309,17 +389,57 @@ static void wifi_watchdog(lv_timer_t* timer)
   {
     return;
   }
-  if (WiFi.status() != WL_CONNECTED)
+  const bool connected = WiFi.status() == WL_CONNECTED && wifi_link_up;
+  if (reconnect_policy.on_watchdog(connected, millis()))
   {
-    log_wifi_status("Connection lost, reconnecting");
+    log_wifi_status("No connection for 5 min, reconnecting");
     WiFi.reconnect();
-    return;
   }
   // Watchdog runs every 2 min; log signal quality every 10 min to keep the log small.
   if (++status_tick >= 5)
   {
     status_tick = 0;
-    log_wifi_status("status");
+    log_wifi_status(String(connected ? "status" : "status (no connection)") + ", fetch ok " + String(fetch_ok_total) + " failed " +
+                    String(fetch_failed_total));
+    fetch_ok_total = 0;
+    fetch_failed_total = 0;
+  }
+}
+
+/**
+ * @brief Counts a fetch result.
+ * @return The result, unchanged.
+ */
+static bool note_fetch(bool ok)
+{
+  if (ok)
+  {
+    ++fetch_ok_total;
+    reconnect_policy.on_fetch_success();
+  }
+  else
+  {
+    ++fetch_failed_total;
+  }
+  return ok;
+}
+
+/**
+ * @brief Reacts to a whole series of failed fetches: finds the failing step and reconnects only if the gateway stays silent.
+ */
+static void handle_failed_series()
+{
+  log_wifi_status("5 failed fetches in a row");
+  if (WiFi.status() != WL_CONNECTED || !wifi_link_up)
+    return; // the library and the watchdog take care of a dropped link
+
+  static bool check_weather_host = false;
+  check_weather_host = !check_weather_host; // alternate between the two servers
+  const bool gateway_replied = check_network(check_weather_host ? "api.openweathermap.org" : "inzynierdomu.pl");
+  if (reconnect_policy.on_failed_series(gateway_replied))
+  {
+    Logger::warn("WIFI", "Gateway silent in 3 checks, reconnecting");
+    WiFi.reconnect();
   }
 }
 
@@ -344,7 +464,7 @@ static void update_date(lv_timer_t* timer)
 
   if (cal_counter >= 10)
   {
-    if (!calendar_controller.fetch_events(now))
+    if (!note_fetch(calendar_controller.fetch_events(now)))
       fetch_ok = false;
     calendar_controller.update_view(now);
     cal_counter = 0;
@@ -356,7 +476,7 @@ static void update_date(lv_timer_t* timer)
 
   if (alarm_cal_counter >= 10)
   {
-    if (!calendar_controller.fetch_alarms(now))
+    if (!note_fetch(calendar_controller.fetch_alarms(now)))
       fetch_ok = false;
     alarm_controller.update_view();
     alarm_cal_counter = 0;
@@ -368,7 +488,7 @@ static void update_date(lv_timer_t* timer)
 
   if (owm_day0_counter >= 10)
   {
-    if (!weather_controller.fetch_weather_day(now, 0))
+    if (!note_fetch(weather_controller.fetch_weather_day(now, 0)))
       fetch_ok = false;
     weather_controller.update_view();
     owm_day0_counter = 0;
@@ -380,7 +500,7 @@ static void update_date(lv_timer_t* timer)
 
   if (owm_day1_counter >= 10)
   {
-    if (!weather_controller.fetch_weather_day(now, 1))
+    if (!note_fetch(weather_controller.fetch_weather_day(now, 1)))
       fetch_ok = false;
     weather_controller.update_view();
     owm_day1_counter = 0;
@@ -392,7 +512,7 @@ static void update_date(lv_timer_t* timer)
 
   if (owm_day2_counter >= 10)
   {
-    if (!weather_controller.fetch_weather_day(now, 2))
+    if (!note_fetch(weather_controller.fetch_weather_day(now, 2)))
       fetch_ok = false;
     weather_controller.update_view();
     owm_day2_counter = 0;
@@ -417,9 +537,8 @@ static void update_date(lv_timer_t* timer)
     http_fail_counter++;
     if (http_fail_counter >= 5)
     {
-      log_wifi_status("Consecutive HTTP failures, reconnecting");
-      WiFi.reconnect();
       http_fail_counter = 0;
+      handle_failed_series();
     }
   }
   else
@@ -446,7 +565,7 @@ static void init_hardware()
   else
     Serial.println("SD card ok");
 
-  Logger::setup("/logs.txt", 50);
+  Logger::setup("/logs.txt", 150);
 
   esp_reset_reason_t reset_reason = esp_reset_reason();
   {
@@ -596,6 +715,7 @@ static void init_wifi()
   {
     delay(500);
     Serial.print(".");
+    log_wifi_events();
   }
 
   if (WiFi.status() == WL_CONNECTED)
@@ -826,6 +946,7 @@ void clear_config()
 
 void loop()
 {
+  log_wifi_events();
   if (state == State::AP)
   {
     vTaskDelay(pdMS_TO_TICKS(100)); // ap_server_task handles DNS and HTTP
