@@ -28,13 +28,14 @@ const String audio_path = "/ringtone.wav"; ///< Path to the alarm audio file on 
 
 constexpr unsigned int local_port = 2390; ///< Local UDP port used for NTP requests.
 constexpr char time_server[] = "tempus1.gum.gov.pl"; ///< NTP server address.
+constexpr char time_zone[] = "CET-1CEST,M3.5.0,M10.5.0/3"; ///< POSIX time zone of the local time (Poland).
 constexpr int NTP_PACKET_SIZE = 48; ///< Size of an NTP packet in bytes.
 
 constexpr unsigned long btn_debounce_ms = 75; ///< Button debounce time in milliseconds.
 constexpr uint8_t reset_press_count_threshold = 5; ///< Number of presses required to trigger a config reset.
 constexpr unsigned long reset_window_ms = 10000; ///< Time window in ms within which reset presses must occur.
 
-const String version = "1.3.4-diag5"; ///< Firmware version string.
+const String version = "1.3.4-diag6"; ///< Firmware version string.
 
 constexpr uint8_t day_part_morning_from = 6; ///< Hour from which morning starts; before this hour the night part is shown.
 constexpr uint8_t day_part_morning_until = 10; ///< Hour (exclusive) until which the morning weather part is shown.

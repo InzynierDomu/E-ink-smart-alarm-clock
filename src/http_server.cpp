@@ -217,6 +217,12 @@ bool HttpServer::is_weather_from_ha()
  */
 void HttpServer::entity_clock_setup()
 {
+  if (!is_mqtt_configured())
+  {
+    Logger::info("HA-MQTT", "Home Assistant host not set, MQTT skipped");
+    return;
+  }
+
   mqtt_client.setServer(ha_config.ha_host.c_str(), ha_config.mqtt_port);
   mqtt_client.setBufferSize(512);
 
@@ -301,6 +307,9 @@ String HttpServer::buildWifiSection()
  */
 void HttpServer::send_mqtt_action()
 {
+  if (!is_mqtt_configured())
+    return;
+
   if (!mqtt_client.connected())
   {
     mqtt_reconnect();

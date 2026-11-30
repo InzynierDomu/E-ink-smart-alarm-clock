@@ -33,9 +33,7 @@ void Clock_controller::start_ntp()
 {
   ntp_sync_received = false;
   sntp_set_time_sync_notification_cb(on_ntp_sync);
-  configTime(0, 0, config::time_server);
-  setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
-  tzset();
+  configTzTime(config::time_zone, config::time_server);
   ntp_monitor.request(millis());
 }
 

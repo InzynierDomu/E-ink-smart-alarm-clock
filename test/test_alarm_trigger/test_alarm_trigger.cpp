@@ -1,3 +1,4 @@
+#include <functional>
 #include <gtest/gtest.h>
 #include <memory>
 
@@ -17,7 +18,13 @@ struct Alarm_check_stub : Alarm_check
 struct Mqtt_stub : Alarm_mqtt
 {
   int call_count = 0;
-  void send_action() override { call_count++; }
+  std::function<void()> on_send;
+  void send_action() override
+  {
+    call_count++;
+    if (on_send)
+      on_send();
+  }
 };
 
 struct Audio_stub : Alarm_audio
@@ -100,6 +107,21 @@ TEST_F(Alarm_trigger_test, sets_start_flag_in_normal_mode)
   alarm_check.result = true;
   trigger->try_trigger(dummy_now, false);
   EXPECT_TRUE(start_flag);
+}
+
+TEST_F(Alarm_trigger_test, audio_is_running_before_mqtt_is_sent)
+{
+  alarm_check.result = true;
+  int starts_at_send = 0;
+  bool flag_at_send = false;
+  mqtt.on_send = [&]
+  {
+    starts_at_send = audio.start_count;
+    flag_at_send = start_flag;
+  };
+  trigger->try_trigger(dummy_now, false);
+  EXPECT_EQ(starts_at_send, 1);
+  EXPECT_TRUE(flag_at_send);
 }
 
 TEST_F(Alarm_trigger_test, is_active_after_trigger)

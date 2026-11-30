@@ -75,6 +75,12 @@ class HttpServer
   String wifi_error_;
   String config_warning_;
 
+  /// MQTT is used only when a Home Assistant host is entered.
+  bool is_mqtt_configured() const
+  {
+    return ha_config.ha_host.length() > 0;
+  }
+
   String buildWifiSection();
   // String buildTimezoneSection();
   String buildWeatherSection();

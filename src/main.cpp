@@ -566,6 +566,9 @@ static void init_hardware()
     Serial.println("SD card ok");
 
   Logger::setup("/logs.txt", 150);
+  // set before the first entry: after a software reset the system time survives, the time zone does not
+  setenv("TZ", config::time_zone, 1);
+  tzset();
 
   esp_reset_reason_t reset_reason = esp_reset_reason();
   {

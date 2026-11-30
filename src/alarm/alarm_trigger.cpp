@@ -28,11 +28,12 @@ bool Alarm_trigger::try_trigger(const DateTime& now, bool is_ap_mode)
     return false;
 
   Logger::info("ALARM", "Alarm triggered");
-  if (!is_ap_mode)
-    mqtt.send_action();
   audio_ctrl.start();
   start_flag = true;
   active = true;
+  // MQTT goes last: an unreachable broker blocks for several seconds and must not delay the sound
+  if (!is_ap_mode)
+    mqtt.send_action();
   return true;
 }
 
