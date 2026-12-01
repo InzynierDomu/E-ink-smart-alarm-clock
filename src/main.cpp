@@ -169,22 +169,28 @@ void read_config()
 {
   Sd_config_fs sd_fs;
   std::string content;
-  const config_storage::Source source = config_storage::load(sd_fs, content);
+  config_storage::Load_report report;
+  const config_storage::Source source = config_storage::load(sd_fs, content, &report);
+  const String files = config_storage::summary(report).c_str();
   if (source == config_storage::Source::no_file)
   {
-    Serial.println("error, no config file");
+    Logger::warn("CONFIG", "No configuration on the card");
     return;
   }
   if (source == config_storage::Source::corrupted)
   {
-    Logger::error("CONFIG", "config.json and backup are damaged, check the SD card");
+    Logger::error("CONFIG", "No usable configuration, check the SD card: " + files);
     httpServer.set_config_warning("Konfiguracja na karcie SD jest uszkodzona. Wpisz ją ponownie, a jeśli błąd wróci, wymień kartę.");
     return;
   }
   if (source == config_storage::Source::backup)
   {
-    Logger::warn("CONFIG", "config.json damaged or missing, using the backup");
+    Logger::warn("CONFIG", "Using the backup: " + files);
     httpServer.set_config_warning("Plik konfiguracji był uszkodzony, wczytano poprzednią kopię. Sprawdź ustawienia i zapisz.");
+  }
+  else
+  {
+    Logger::info("CONFIG", "Loaded: " + files);
   }
 
   JsonDocument doc;
@@ -941,10 +947,11 @@ void clear_config()
   std::string cleared;
   serializeJson(doc, cleared);
   // saved twice so that the backup cannot bring the old Wi-Fi credentials back
-  if (config_storage::save(sd_fs, cleared) && config_storage::save(sd_fs, cleared))
+  config_storage::Save_error error = config_storage::Save_error::none;
+  if (config_storage::save(sd_fs, cleared, &error) && config_storage::save(sd_fs, cleared, &error))
     Serial.println("Config cleared (WiFi credentials only)");
   else
-    Logger::error("CONFIG", "Failed to clear Wi-Fi credentials, check the SD card");
+    Logger::error("CONFIG", String("Failed to clear Wi-Fi credentials, check the SD card: ") + config_storage::describe(error));
 }
 
 void loop()

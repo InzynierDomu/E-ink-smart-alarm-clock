@@ -7,6 +7,7 @@
 
 #include "config.h"
 #include "config_page_style.h"
+#include "html_escape.h"
 #include "logger.h"
 #include "sd_config_fs.h"
 
@@ -259,6 +260,14 @@ void HttpServer::entity_clock_setup()
 }
 
 /**
+ * @brief Prepares a stored value for a value="..." attribute of the configuration page.
+ */
+static String html_value(const String& value)
+{
+  return String(escape_html(value.c_str()).c_str());
+}
+
+/**
  * @brief Builds the HTML section for the WiFi configuration form.
  * @return String containing the HTML for the WiFi section.
  */
@@ -287,13 +296,13 @@ String HttpServer::buildWifiSection()
             <div class="form-row">
                 <label class="form-label">SSID</label>
                 <input type="text" name="ssid" value=")rawHTML";
-  html += String(wifi.ssid);
+  html += html_value(wifi.ssid);
   html += R"rawHTML(">
             </div>
             <div class="form-row">
                 <label class="form-label">Hasło</label>
                 <input type="password" name="pass" autocomplete="new-password" value=")rawHTML";
-  html += String(wifi.pass);
+  html += html_value(wifi.pass);
   html += R"rawHTML(">
             </div>
         </div>
@@ -362,7 +371,7 @@ String HttpServer::buildWeatherSection()
             <div class="form-row">
                 <label class="form-label">API key</label>
                 <input type="password" name="api_key" autocomplete="new-password" value=")rawHTML";
-  html += String(weather.api_key);
+  html += html_value(weather.api_key);
   html += R"rawHTML(">
             </div>
             <div class="form-row">
@@ -400,13 +409,13 @@ String HttpServer::buildGoogleCalendarSection()
         <div class="form-row">
             <label class="form-label">URL kalendarza (wydarzenia)</label>
             <input type="password" name="ical_url" autocomplete="new-password" value=")rawHTML";
-  html += cal_config.ical_url;
+  html += html_value(cal_config.ical_url);
   html += R"rawHTML(">
         </div>
         <div class="form-row">
             <label class="form-label">URL kalendarza alarmów</label>
             <input type="password" name="ical_alarm_url" autocomplete="new-password" value=")rawHTML";
-  html += cal_config.ical_alarm_url;
+  html += html_value(cal_config.ical_alarm_url);
   html += R"rawHTML(">
         </div>
         <div class="form-row">
@@ -485,7 +494,7 @@ String HttpServer::buildHaSection()
             <div class="form-row">
                 <label class="form-label">Host</label>
                 <input type="text" name="ha_host" value=")rawHTML";
-  html += ha_config.ha_host;
+  html += html_value(ha_config.ha_host);
   html += R"rawHTML(">
             </div>
             <div class="form-row">
@@ -497,31 +506,31 @@ String HttpServer::buildHaSection()
             <div class="form-row">
                 <label class="form-label">Token</label>
                 <input type="password" name="ha_token" autocomplete="new-password" value=")rawHTML";
-  html += ha_config.ha_token;
+  html += html_value(ha_config.ha_token);
   html += R"rawHTML("> 
             </div>
             <div class="form-row">
                 <label class="form-label">User</label>
                 <input type="text" name="ha_user" value=")rawHTML";
-  html += ha_config.ha_user;
+  html += html_value(ha_config.ha_user);
   html += R"rawHTML(">
               </div>
             <div class="form-row">
                 <label class="form-label">User pass</label>
                 <input type="password" name="ha_pass" autocomplete="new-password" value=")rawHTML";
-  html += ha_config.ha_pass;
+  html += html_value(ha_config.ha_pass);
   html += R"rawHTML(">
             </div>
             <div class="form-row">
                 <label class="form-label">Encja pogody</label>
                 <input type="text" name="ha_entity_weather" value=")rawHTML";
-  html += ha_config.ha_enitty_weather_name;
+  html += html_value(ha_config.ha_enitty_weather_name);
   html += R"rawHTML(">
             </div>
             <div class="form-row">
                 <label class="form-label">Encja zegara</label>
                 <input type="text" name="ha_entity_clock" value=")rawHTML";
-  html += ha_config.ha_entity_clock_name;
+  html += html_value(ha_config.ha_entity_clock_name);
   html += R"rawHTML(">
             </div>
             <div class="form-row">
@@ -805,7 +814,6 @@ void HttpServer::handleSave()
   updateConfigFromRequest(doc);
   if (!saveConfigJson(doc))
   {
-    Logger::error("CONFIG", "Config save failed, check the SD card");
     server_.send(500, "text/plain", "Blad zapisu config - sprawdz karte SD. Poprzednie ustawienia zostaly zachowane.");
     return;
   }
@@ -841,7 +849,13 @@ bool HttpServer::saveConfigJson(const JsonDocument& doc)
   Sd_config_fs sd_fs;
   std::string content;
   serializeJson(doc, content);
-  return config_storage::save(sd_fs, content);
+  config_storage::Save_error error = config_storage::Save_error::none;
+  const bool saved = config_storage::save(sd_fs, content, &error);
+  if (!saved)
+    Logger::error("CONFIG", String("Config save failed, check the SD card: ") + config_storage::describe(error));
+  else if (error != config_storage::Save_error::none)
+    Logger::warn("CONFIG", config_storage::describe(error));
+  return saved;
 }
 
 /**

@@ -227,3 +227,74 @@ TEST(Config_storage_test, saving_twice_removes_old_data_from_backup)
   EXPECT_EQ(cfg_b, fs.files["/config.json"]);
   EXPECT_EQ(cfg_b, fs.files["/config.bak"]);
 }
+
+using config_storage::File_state;
+using config_storage::Load_report;
+using config_storage::Save_error;
+
+TEST(Config_storage_report_test, fresh_save_reports_both_files_ok)
+{
+  Fake_fs fs;
+  ASSERT_TRUE(config_storage::save(fs, cfg_a));
+  std::string out;
+  Load_report report;
+  EXPECT_EQ(Source::primary, config_storage::load(fs, out, &report));
+  EXPECT_EQ(cfg_a, out);
+  EXPECT_EQ(File_state::ok, report.primary.state);
+  EXPECT_EQ(File_state::ok, report.backup.state);
+  EXPECT_EQ(cfg_a.size(), report.primary.size);
+}
+
+TEST(Config_storage_report_test, hand_written_file_without_backup)
+{
+  Fake_fs fs;
+  fs.files["/config.json"] = cfg_a;
+  std::string out;
+  Load_report report;
+  config_storage::load(fs, out, &report);
+  EXPECT_EQ("config.json ok, no checksum (23 B), config.bak missing", config_storage::summary(report));
+}
+
+TEST(Config_storage_report_test, checksum_mismatch_is_named)
+{
+  Fake_fs fs;
+  ASSERT_TRUE(config_storage::save(fs, cfg_a));
+  fs.files["/config.json"] = cfg_c;
+  std::string out;
+  Load_report report;
+  EXPECT_EQ(Source::backup, config_storage::load(fs, out, &report));
+  EXPECT_EQ(cfg_a, out);
+  EXPECT_EQ(File_state::checksum_mismatch, report.primary.state);
+  EXPECT_EQ(File_state::ok, report.backup.state);
+}
+
+TEST(Config_storage_report_test, damaged_files_are_named)
+{
+  Fake_fs fs;
+  fs.files["/config.json"] = "{\"ssid\":";
+  std::string out;
+  Load_report report;
+  EXPECT_EQ(Source::corrupted, config_storage::load(fs, out, &report));
+  EXPECT_EQ("config.json is not valid JSON (8 B), config.bak missing", config_storage::summary(report));
+}
+
+TEST(Config_storage_report_test, save_names_the_failed_step)
+{
+  Fake_fs fs;
+  Save_error error = Save_error::final_rename;
+  ASSERT_TRUE(config_storage::save(fs, cfg_a, &error));
+  EXPECT_EQ(Save_error::none, error);
+
+  EXPECT_FALSE(config_storage::save(fs, "[1]", &error));
+  EXPECT_EQ(Save_error::invalid_content, error);
+
+  fs.garble_writes = true;
+  EXPECT_FALSE(config_storage::save(fs, cfg_b, &error));
+  EXPECT_EQ(Save_error::temp_verify, error);
+
+  fs.garble_writes = false;
+  fs.fail_writes = true;
+  EXPECT_FALSE(config_storage::save(fs, cfg_b, &error));
+  EXPECT_EQ(Save_error::temp_write, error);
+}
+
