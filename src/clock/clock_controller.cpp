@@ -68,7 +68,8 @@ void Clock_controller::sync_ntp_to_rtc()
 }
 
 /**
- * @brief Copies the time to the RTC after a confirmed NTP answer (requested or periodic) and logs missing answers.
+ * @brief Copies the time to the RTC after a confirmed NTP answer and logs a missing one.
+ *        The first answer stops SNTP, so the server is asked only after boot and at night. Until then SNTP keeps retrying.
  */
 void Clock_controller::poll_ntp()
 {
@@ -80,6 +81,7 @@ void Clock_controller::poll_ntp()
   {
     case Ntp_monitor::Event::synced:
     {
+      sntp_stop(); // otherwise SNTP repeats the request every 3 h; start_ntp() starts it again
       const time_t now = time(nullptr);
       tm time_info;
       localtime_r(&now, &time_info);
