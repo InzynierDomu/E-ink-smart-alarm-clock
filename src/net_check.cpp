@@ -22,10 +22,10 @@ static void on_ping_end(esp_ping_handle_t, void* semaphore)
 }
 
 /**
- * @brief Sends a few echo requests to the address.
+ * @brief Sends echo requests to the address.
  * @return Number of replies, -1 if the ping could not be started.
  */
-static int ping_replies(const IPAddress& target)
+static int ping_replies(const IPAddress& target, uint32_t count)
 {
   static SemaphoreHandle_t done = xSemaphoreCreateBinary();
   xSemaphoreTake(done, 0); // forget a late signal of an earlier session
@@ -34,7 +34,7 @@ static int ping_replies(const IPAddress& target)
   ip_addr_t address;
   IP_ADDR4(&address, target[0], target[1], target[2], target[3]);
   config.target_addr = address;
-  config.count = ping_count;
+  config.count = count;
   config.timeout_ms = 1000;
   config.interval_ms = 200;
 
@@ -55,10 +55,15 @@ static int ping_replies(const IPAddress& target)
   return static_cast<int>(replies);
 }
 
+bool gateway_answers()
+{
+  return ping_replies(WiFi.gatewayIP(), 2) > 0;
+}
+
 bool check_network(const char* host)
 {
   const IPAddress gateway = WiFi.gatewayIP();
-  const int replies = ping_replies(gateway);
+  const int replies = ping_replies(gateway, ping_count);
   Logger::info("NET", "IP " + WiFi.localIP().toString() + ", gateway " + gateway.toString() + " ping " + String(replies) + "/" +
                           String(ping_count) + ", largest free block " + String(ESP.getMaxAllocHeap()));
 

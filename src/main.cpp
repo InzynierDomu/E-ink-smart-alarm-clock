@@ -30,12 +30,14 @@
 #include "weather_view.h"
 #include "wifi_diag.h"
 #include "wifi_event_queue.h"
+#include "wifi_log_filter.h"
 #include "wifi_reconnect_policy.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <DNSServer.h>
 #include <esp_mac.h>
+#include <esp_wifi.h>
 #include <HTTPClient.h>
 #include <SD.h>
 #include <SPI.h>
@@ -286,6 +288,7 @@ static volatile bool wifi_link_up = false;          ///< Between "got IP" and th
 static Wifi_event_queue wifi_events;                ///< Events waiting to be written to the log.
 static portMUX_TYPE wifi_events_lock = portMUX_INITIALIZER_UNLOCKED;
 static Wifi_reconnect_policy reconnect_policy;
+static Disconnect_log_filter disconnect_filter; ///< Merges long series of identical disconnects in the log.
 static uint16_t fetch_ok_total = 0;     ///< Successful fetches since the last status entry.
 static uint16_t fetch_failed_total = 0; ///< Failed fetches since the last status entry.
 
@@ -317,7 +320,20 @@ static void on_wifi_event(arduino_event_id_t event, arduino_event_info_t info)
 }
 
 /**
+ * @brief Writes the line that replaces a series of identical disconnects (nothing if the series had no repeats).
+ */
+static void log_disconnect_summary(const Disconnect_log_filter::Result& result)
+{
+  if (result.suppressed == 0)
+    return;
+  Logger::info("WIFI", "Disconnect reason " + String(result.reason) + " (" +
+                           WiFi.disconnectReasonName(static_cast<wifi_err_reason_t>(result.reason)) + ") repeated " +
+                           String(result.suppressed) + " more times in " + String(result.span_ms / 1000) + " s");
+}
+
+/**
  * @brief Writes the queued Wi-Fi events to the log: every disconnect with its reason and how long the link was down.
+ *        Identical disconnects within a minute are counted instead of logged one by one.
  */
 static void log_wifi_events()
 {
@@ -326,6 +342,7 @@ static void log_wifi_events()
   Wifi_event event;
   Wifi_event next;
 
+  log_disconnect_summary(disconnect_filter.on_tick(millis()));
   while (true)
   {
     portENTER_CRITICAL(&wifi_events_lock);
@@ -344,6 +361,12 @@ static void log_wifi_events()
       Logger::warn("WIFI", String(dropped) + " events not logged (queue full)");
     if (!found)
       return;
+
+    const Disconnect_log_filter::Result filtered =
+        event.connected ? disconnect_filter.on_link_up() : disconnect_filter.on_disconnect(event.reason, event.at_ms);
+    log_disconnect_summary(filtered);
+    if (!filtered.log_event)
+      continue;
 
     const uint32_t age_s = (millis() - event.at_ms) / 1000;
     String msg;
@@ -373,19 +396,100 @@ static void log_wifi_events()
 }
 
 /**
- * @brief Writes Wi-Fi signal quality and heap state to the log (RSSI, channel, disconnect count/reason, free heap).
+ * @brief Describes the access point the station is connected to: the last 3 bytes of its address, the security mode and the
+ *        channel width. A changing address tail shows a switch between access points (mesh, repeater); the whole address is
+ *        not logged because the log may be sent to someone else.
+ * @return Text starting with ", AP ", or an empty string when not connected.
+ */
+static String describe_access_point()
+{
+  wifi_ap_record_t ap;
+  if (esp_wifi_sta_get_ap_info(&ap) != ESP_OK)
+    return "";
+  const char* security = "?";
+  switch (ap.authmode)
+  {
+    case WIFI_AUTH_OPEN:
+      security = "OPEN";
+      break;
+    case WIFI_AUTH_WEP:
+      security = "WEP";
+      break;
+    case WIFI_AUTH_WPA_PSK:
+      security = "WPA";
+      break;
+    case WIFI_AUTH_WPA2_PSK:
+      security = "WPA2";
+      break;
+    case WIFI_AUTH_WPA_WPA2_PSK:
+      security = "WPA/WPA2";
+      break;
+    case WIFI_AUTH_WPA3_PSK:
+      security = "WPA3";
+      break;
+    case WIFI_AUTH_WPA2_WPA3_PSK:
+      security = "WPA2/WPA3";
+      break;
+    default:
+      break;
+  }
+  const char* width = ap.second == WIFI_SECOND_CHAN_NONE ? "HT20" : (ap.second == WIFI_SECOND_CHAN_ABOVE ? "HT40+" : "HT40-");
+  char text[64];
+  snprintf(text, sizeof(text), ", AP ..:%02X:%02X:%02X %s %s", ap.bssid[3], ap.bssid[4], ap.bssid[5], security, width);
+  return String(text);
+}
+
+/**
+ * @brief Writes Wi-Fi signal quality and heap state to the log (RSSI, channel, disconnect count/reason, free heap, access point).
  * @param why Short label of the situation that triggered the entry.
  */
 static void log_wifi_status(const String& why)
 {
   String msg = why + " | RSSI " + String(WiFi.RSSI()) + " dBm, ch " + String(WiFi.channel()) + ", disc " +
                String((uint32_t)disconnect_count) + " (last reason " + String((uint8_t)last_disconnect_reason) + "), heap " +
-               String(ESP.getFreeHeap()) + " (min " + String(ESP.getMinFreeHeap()) + ")";
+               String(ESP.getFreeHeap()) + " (min " + String(ESP.getMinFreeHeap()) + ")" + describe_access_point();
   Logger::info("WIFI", msg);
 }
 
 /**
- * @brief LVGL timer callback: logs the status and forces a reconnect only when the link stays down.
+ * @brief Switches the Wi-Fi radio off and on again and reconnects with the stored credentials.
+ *        For a stuck driver, which a plain reconnect does not cure.
+ */
+static void restart_wifi_radio()
+{
+  Wifi_Config wifi_config;
+  clock_model.get_wifi_config(wifi_config);
+  if (wifi_config.ssid.length() == 0)
+    return;
+  WiFi.disconnect(true, false);
+  delay(1000);
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  WiFi.setAutoReconnect(true);
+  WiFi.begin(wifi_config.ssid.c_str(), wifi_config.pass.c_str());
+}
+
+/**
+ * @brief Carries out what the reconnect policy decided.
+ * @param link_up Whether the link was reported as up when the decision was made.
+ */
+static void apply_reconnect_action(Wifi_reconnect_policy::Action action, bool link_up)
+{
+  if (action == Wifi_reconnect_policy::Action::reconnect)
+  {
+    log_wifi_status(link_up ? "Gateway silent, reconnecting" : "No connection for 5 min, reconnecting");
+    WiFi.reconnect();
+  }
+  else if (action == Wifi_reconnect_policy::Action::reset_radio)
+  {
+    log_wifi_status("No working link for 15 min, restarting Wi-Fi");
+    restart_wifi_radio();
+  }
+}
+
+/**
+ * @brief LVGL timer callback (every 2 min): checks that the gateway answers while the link is up, steps in when the link
+ *        or the gateway stays silent, and logs the signal quality every 10 min.
  * @param timer Pointer to the LVGL timer that fired this callback.
  */
 static void wifi_watchdog(lv_timer_t* timer)
@@ -396,11 +500,20 @@ static void wifi_watchdog(lv_timer_t* timer)
     return;
   }
   const bool connected = WiFi.status() == WL_CONNECTED && wifi_link_up;
-  if (reconnect_policy.on_watchdog(connected, millis()))
+  Wifi_reconnect_policy::Action action;
+  if (connected)
   {
-    log_wifi_status("No connection for 5 min, reconnecting");
-    WiFi.reconnect();
+    const bool gateway_replied = gateway_answers();
+    if (!gateway_replied && reconnect_policy.gateway_known())
+      Logger::warn("WIFI", "Gateway does not answer ping");
+    action = reconnect_policy.on_gateway_check(gateway_replied, millis());
   }
+  else
+  {
+    action = reconnect_policy.on_link_down(millis());
+  }
+  apply_reconnect_action(action, connected);
+
   // Watchdog runs every 2 min; log signal quality every 10 min to keep the log small.
   if (++status_tick >= 5)
   {
@@ -431,7 +544,8 @@ static bool note_fetch(bool ok)
 }
 
 /**
- * @brief Reacts to a whole series of failed fetches: finds the failing step and reconnects only if the gateway stays silent.
+ * @brief Writes the state of the network after a whole series of failed fetches, to find the failing step.
+ *        Diagnostic only: the watchdog decides about a reconnect.
  */
 static void handle_failed_series()
 {
@@ -441,12 +555,7 @@ static void handle_failed_series()
 
   static bool check_weather_host = false;
   check_weather_host = !check_weather_host; // alternate between the two servers
-  const bool gateway_replied = check_network(check_weather_host ? "api.openweathermap.org" : "inzynierdomu.pl");
-  if (reconnect_policy.on_failed_series(gateway_replied))
-  {
-    Logger::warn("WIFI", "Gateway silent in 3 checks, reconnecting");
-    WiFi.reconnect();
-  }
+  check_network(check_weather_host ? "api.openweathermap.org" : "inzynierdomu.pl");
 }
 
 /**

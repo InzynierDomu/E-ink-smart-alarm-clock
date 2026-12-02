@@ -12,3 +12,9 @@
  * @return true if the gateway answered at least one ping.
  */
 bool check_network(const char* host);
+
+/**
+ * @brief Pings the gateway twice. Blocks the caller for up to about 2 seconds.
+ * @return true if the gateway answered at least one ping.
+ */
+bool gateway_answers();

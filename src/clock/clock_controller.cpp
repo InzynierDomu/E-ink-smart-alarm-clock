@@ -85,10 +85,17 @@ void Clock_controller::poll_ntp()
       const time_t now = time(nullptr);
       tm time_info;
       localtime_r(&now, &time_info);
-      rtc.adjust(DateTime(time_info.tm_year + 1900, time_info.tm_mon + 1, time_info.tm_mday, time_info.tm_hour, time_info.tm_min,
-                          time_info.tm_sec));
-      char text[32];
-      snprintf(text, sizeof(text), "Server answered: %02d:%02d:%02d", time_info.tm_hour, time_info.tm_min, time_info.tm_sec);
+      const DateTime ntp_time(time_info.tm_year + 1900, time_info.tm_mon + 1, time_info.tm_mday, time_info.tm_hour, time_info.tm_min,
+                              time_info.tm_sec);
+      const long offset_s = static_cast<long>(ntp_time.unixtime()) - static_cast<long>(rtc.now().unixtime());
+      rtc.adjust(ntp_time);
+      char text[96];
+      const int length =
+          snprintf(text, sizeof(text), "Server answered: %02d:%02d:%02d", time_info.tm_hour, time_info.tm_min, time_info.tm_sec);
+      if (offset_s > 86400 || offset_s < -86400)
+        snprintf(text + length, sizeof(text) - length, ", RTC was far off");
+      else
+        snprintf(text + length, sizeof(text) - length, ", RTC was off by %ld s", offset_s);
       Logger::info("NTP", text);
       break;
     }

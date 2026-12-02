@@ -64,6 +64,7 @@ bool Calendar_controller::fetch_ical(const String& ical_url, bool is_alarm, cons
 {
   static WiFiClientSecure wifiClient;
   wifiClient.setInsecure();
+  wifiClient.setHandshakeTimeout(15); // seconds; the default 120 s freezes the whole clock when the link stalls
   HTTPClient http;
   http.setConnectTimeout(8000);
   http.setTimeout(9000);
