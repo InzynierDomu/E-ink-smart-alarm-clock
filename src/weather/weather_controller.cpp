@@ -10,6 +10,7 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 
 /**
  * @brief Initializes the controller with pointers to the model, view, and HTTP server.
@@ -43,10 +44,14 @@ bool Weather_controller::fetch_weather_day(DateTime& now, size_t day_index)
   String serverPath = "https://api.openweathermap.org/data/3.0/onecall/day_summary?lat=" + String(config.lat, 4) +
                       "&lon=" + String(config.lon, 4) + "&date=" + dateStr + "&appid=" + config.api_key + "&units=metric";
 
+  // own client, so that a TLS handshake stalled by a bad link ends after 15 s (the default 120 s freezes the whole clock)
+  static WiFiClientSecure wifi_client;
+  wifi_client.setInsecure();
+  wifi_client.setHandshakeTimeout(15);
   HTTPClient http;
   http.setConnectTimeout(8000);
   http.setTimeout(9000);
-  http.begin(serverPath.c_str());
+  http.begin(wifi_client, serverPath);
   const unsigned long request_start = millis();
   int code = http.GET();
 
