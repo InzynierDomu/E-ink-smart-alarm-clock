@@ -6,6 +6,7 @@
 #include "weather_controller.h"
 
 #include "logger.h"
+#include "weather_parser.h"
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -25,109 +26,75 @@ Weather_controller::Weather_controller(Weather_model* _model, Weather_view* _vie
 {}
 
 /**
- * @brief Fetches weather forecast for a single day from OpenWeather API or Home Assistant and updates the model.
- * @param now Reference to the current RTC time used to calculate forecast dates.
- * @param day_index Day offset (0 = today, 1 = tomorrow, 2 = day after tomorrow).
- */
-bool Weather_controller::fetch_weather_day(DateTime& now, size_t day_index)
-{
-  Open_weather_config cfg_check;
-  model->get_config(cfg_check);
-  if (cfg_check.api_key.isEmpty() && !http_server->is_weather_from_ha())
-    return true;
-
-  String dateStr = get_date_string(now, day_index);
-
-  Open_weather_config config;
-  model->get_config(config);
-
-  String serverPath = "https://api.openweathermap.org/data/3.0/onecall/day_summary?lat=" + String(config.lat, 4) +
-                      "&lon=" + String(config.lon, 4) + "&date=" + dateStr + "&appid=" + config.api_key + "&units=metric";
-
-  // own client, so that a TLS handshake stalled by a bad link ends after 15 s (the default 120 s freezes the whole clock)
-  static WiFiClientSecure wifi_client;
-  wifi_client.setInsecure();
-  wifi_client.setHandshakeTimeout(15);
-  HTTPClient http;
-  http.setConnectTimeout(8000);
-  http.setTimeout(9000);
-  http.begin(wifi_client, serverPath);
-  const unsigned long request_start = millis();
-  int code = http.GET();
-
-  if (code != HTTP_CODE_OK)
-  {
-    Logger::error("OWM", "HTTP " + String(code) + " for day+" + String(day_index) + " after " + String(millis() - request_start) + " ms");
-    http.end();
-    if (day_index == 0)
-      check_day_part(now);
-    return false;
-  }
-
-  String response = http.getString();
-  http.end();
-
-  if (!response.startsWith("{"))
-  {
-    Logger::error("OWM", "Response is not JSON for day+" + String(day_index));
-    if (day_index == 0)
-      check_day_part(now);
-    return false;
-  }
-
-  StaticJsonDocument<4096> doc;
-  DeserializationError error = deserializeJson(doc, response);
-
-  if (error)
-  {
-    Logger::error("OWM", "JSON parse error: " + String(error.c_str()));
-    if (day_index == 0)
-      check_day_part(now);
-    return false;
-  }
-
-  Simple_weather forecast_weather;
-  float temp;
-  if (http_server->is_weather_from_ha() && day_index == 0)
-  {
-    forecast_weather.temperature_morning = http_server->get_ha_weather();
-    forecast_weather.temperature_afternoon = http_server->get_ha_weather();
-    forecast_weather.temperature_evening = http_server->get_ha_weather();
-  }
-  else
-  {
-    temp = doc["temperature"]["night"];
-    forecast_weather.temperature_night = (int8_t)round(temp);
-    temp = doc["temperature"]["morning"];
-    forecast_weather.temperature_morning = (int8_t)round(temp);
-    temp = doc["temperature"]["afternoon"];
-    forecast_weather.temperature_afternoon = (int8_t)round(temp);
-    temp = doc["temperature"]["evening"];
-    forecast_weather.temperature_evening = (int8_t)round(temp);
-  }
-  forecast_weather.precipitation = doc["precipitation"]["total"];
-  forecast_weather.cloud_cover = doc["cloud_cover"]["afternoon"];
-  model->update_at(day_index, forecast_weather);
-
-  if (day_index == 0)
-    check_day_part(now);
-
-  return true;
-}
-
-/**
- * @brief Fetches weather forecast for all days from OpenWeather API or Home Assistant and updates the model.
- * @param now Reference to the current RTC time used to calculate forecast dates.
+ * @brief Fetches the forecast for all days with one One Call 3.0 request (daily data only) and updates the model.
+ *        With Home Assistant as the source, today's morning/afternoon/evening temperature comes from HA.
+ * @param now Reference to the current RTC time used to choose the part of the day.
+ * @return true when the forecast was fetched and parsed (or no weather source is configured).
  */
 bool Weather_controller::fetch_weather(DateTime& now)
 {
-  bool any_error = false;
-  for (size_t i = 0; i < WEATHER_DAYS; i++)
+  Open_weather_config config;
+  model->get_config(config);
+  const bool from_ha = http_server->is_weather_from_ha();
+  if (config.api_key.isEmpty() && !from_ha)
+    return true;
+
+  Simple_weather forecast[WEATHER_DAYS] = {};
+  if (config.api_key.isEmpty())
   {
-    if (!fetch_weather_day(now, i))
-      any_error = true;
+    // only Home Assistant is configured: keep the stored forecast for the other days
+    for (size_t i = 0; i < WEATHER_DAYS; i++)
+      model->get_forecast(forecast[i], i);
   }
-  return !any_error;
+  else
+  {
+    const String server_path = "https://api.openweathermap.org/data/3.0/onecall?lat=" + String(config.lat, 4) +
+                               "&lon=" + String(config.lon, 4) + "&exclude=current,minutely,hourly,alerts&appid=" +
+                               config.api_key + "&units=metric";
+
+    // own client, so that a TLS handshake stalled by a bad link ends after 15 s (the default 120 s freezes the whole clock)
+    static WiFiClientSecure wifi_client;
+    wifi_client.setInsecure();
+    wifi_client.setHandshakeTimeout(15);
+    HTTPClient http;
+    http.setConnectTimeout(8000);
+    http.setTimeout(9000);
+    http.begin(wifi_client, server_path);
+    const unsigned long request_start = millis();
+    const int code = http.GET();
+
+    if (code != HTTP_CODE_OK)
+    {
+      Logger::error("OWM", "HTTP " + String(code) + " after " + String(millis() - request_start) + " ms");
+      http.end();
+      check_day_part(now);
+      return false;
+    }
+
+    const String response = http.getString();
+    http.end();
+
+    if (!parse_onecall_daily(response.c_str(), forecast, WEATHER_DAYS))
+    {
+      Logger::error("OWM", "Response is not a valid forecast (" + String(response.length()) + " B)");
+      check_day_part(now);
+      return false;
+    }
+  }
+
+  if (from_ha)
+  {
+    const int8_t ha_temperature = http_server->get_ha_weather();
+    forecast[0].temperature_morning = ha_temperature;
+    forecast[0].temperature_afternoon = ha_temperature;
+    forecast[0].temperature_evening = ha_temperature;
+  }
+
+  for (size_t i = 0; i < WEATHER_DAYS; i++)
+    model->update_at(i, forecast[i]);
+
+  check_day_part(now);
+  return true;
 }
 
 /**
@@ -136,20 +103,6 @@ bool Weather_controller::fetch_weather(DateTime& now)
 void Weather_controller::update_view()
 {
   view->show(*model);
-}
-
-/**
- * @brief Returns the date in "YYYY-MM-DD" format offset by the given number of days.
- * @param dt Base date.
- * @param offset Number of days to add to the base date.
- * @return Date string in "YYYY-MM-DD" format.
- */
-String Weather_controller::get_date_string(DateTime dt, int offset)
-{
-  DateTime dt_sum = offset >= 0 ? dt + TimeSpan(offset, 0, 0, 0) : dt - TimeSpan(-offset, 0, 0, 0);
-  char dateStr[11];
-  sprintf(dateStr, "%04d-%02d-%02d", dt_sum.year(), dt_sum.month(), dt_sum.day());
-  return String(dateStr);
 }
 
 /**

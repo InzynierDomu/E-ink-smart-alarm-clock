@@ -91,9 +91,7 @@ static bool btn_raw_state = false; ///< Raw (non-debounced) button reading.
 static unsigned long btn_change_time = 0; ///< Timestamp of the last raw button state change (ms).
 static int cal_counter = 9;         ///< Counter for calendar events fetch (fires at >= 10).
 static int alarm_cal_counter = 8;   ///< Counter for alarm calendar fetch, offset 1 tick from events.
-static int owm_day0_counter = 7;    ///< Counter for OWM day+0 fetch, offset 2 ticks from events.
-static int owm_day1_counter = 6;    ///< Counter for OWM day+1 fetch, offset 3 ticks from events.
-static int owm_day2_counter = 5;    ///< Counter for OWM day+2 fetch, offset 4 ticks from events.
+static int owm_counter = 7;         ///< Counter for the OWM forecast fetch (one request for all days), offset 2 ticks from events.
 static int ha_counter = 4;          ///< Counter for Home Assistant weather fetch, offset 5 ticks from events.
 static uint8_t http_fail_counter = 0; ///< Consecutive failed fetch minutes; a network check runs at the threshold.
 
@@ -601,40 +599,16 @@ static void update_date(lv_timer_t* timer)
     alarm_cal_counter++;
   }
 
-  if (owm_day0_counter >= 10)
+  if (owm_counter >= 10)
   {
-    if (!note_fetch(weather_controller.fetch_weather_day(now, 0)))
+    if (!note_fetch(weather_controller.fetch_weather(now)))
       fetch_ok = false;
     weather_controller.update_view();
-    owm_day0_counter = 0;
+    owm_counter = 0;
   }
   else
   {
-    owm_day0_counter++;
-  }
-
-  if (owm_day1_counter >= 10)
-  {
-    if (!note_fetch(weather_controller.fetch_weather_day(now, 1)))
-      fetch_ok = false;
-    weather_controller.update_view();
-    owm_day1_counter = 0;
-  }
-  else
-  {
-    owm_day1_counter++;
-  }
-
-  if (owm_day2_counter >= 10)
-  {
-    if (!note_fetch(weather_controller.fetch_weather_day(now, 2)))
-      fetch_ok = false;
-    weather_controller.update_view();
-    owm_day2_counter = 0;
-  }
-  else
-  {
-    owm_day2_counter++;
+    owm_counter++;
   }
 
   if (ha_counter >= 10 && httpServer.is_weather_from_ha())
@@ -901,9 +875,7 @@ static void init_gpio()
   boot_time = millis();
   cal_counter = 8;
   alarm_cal_counter = 7;
-  owm_day0_counter = 6;
-  owm_day1_counter = 5;
-  owm_day2_counter = 4;
+  owm_counter = 6;
   ha_counter = 3;
 }
 
