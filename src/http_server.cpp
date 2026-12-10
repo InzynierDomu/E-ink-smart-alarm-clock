@@ -52,6 +52,17 @@ void HttpServer::begin()
       "/upload_firmware",
       HTTP_POST,
       [this]() {
+        const bool ok = upload_ok_;
+        upload_ok_ = false;
+        if (!ok)
+        {
+          Logger::error("OTA", "Firmware upload failed, file not saved");
+          server_.send(500,
+                       "text/plain; charset=utf-8",
+                       "Nie udało się zapisać pliku na karcie SD. Sprawdź kartę i spróbuj ponownie. Firmware nie został zmieniony.");
+          return;
+        }
+        Logger::info("OTA", "Firmware file saved, restarting");
         server_.send(200, "text/plain; charset=utf-8", "OK");
         delay(500);
         ESP.restart();
@@ -62,12 +73,17 @@ void HttpServer::begin()
 
         if (upload.status == UPLOAD_FILE_START)
         {
+          if (upload_start_hook_)
+          {
+            upload_start_hook_();
+          }
           if (SD.exists("/firmware.bin"))
           {
             SD.remove("/firmware.bin");
           }
           uploadFile = SD.open("/firmware.bin", FILE_WRITE);
-          if (!uploadFile)
+          upload_ok_ = static_cast<bool>(uploadFile);
+          if (!upload_ok_)
           {
             Serial.println("Nie mozna otworzyc /firmware.bin do zapisu");
           }
@@ -78,9 +94,10 @@ void HttpServer::begin()
         }
         else if (upload.status == UPLOAD_FILE_WRITE)
         {
-          if (uploadFile)
+          if (upload_ok_ && uploadFile.write(upload.buf, upload.currentSize) != upload.currentSize)
           {
-            uploadFile.write(upload.buf, upload.currentSize);
+            upload_ok_ = false;
+            Serial.println("Blad zapisu /firmware.bin");
           }
         }
         else if (upload.status == UPLOAD_FILE_END)
@@ -89,10 +106,25 @@ void HttpServer::begin()
           {
             uploadFile.close();
           }
-          Serial.printf("Firmware upload complete: %s, size=%u\n", upload.filename.c_str(), upload.totalSize);
+          if (upload_ok_)
+          {
+            // read the size back: a failing card can accept writes and still lose data
+            File saved = SD.open("/firmware.bin", FILE_READ);
+            upload_ok_ = saved && upload.totalSize > 0 && saved.size() == upload.totalSize;
+            if (saved)
+            {
+              saved.close();
+            }
+          }
+          if (!upload_ok_ && SD.exists("/firmware.bin"))
+          {
+            SD.remove("/firmware.bin");
+          }
+          Serial.printf("Firmware upload finished: %s, size=%u, ok=%d\n", upload.filename.c_str(), upload.totalSize, upload_ok_);
         }
         else if (upload.status == UPLOAD_FILE_ABORTED)
         {
+          upload_ok_ = false;
           if (uploadFile)
           {
             uploadFile.close();

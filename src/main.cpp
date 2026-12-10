@@ -143,6 +143,18 @@ Alarm_trigger alarm_trigger(alarm_check_adapter, alarm_mqtt_adapter, alarm_audio
                             startAlarmAudio); ///< Orchestrates the full alarm trigger sequence.
 
 /**
+ * @brief Ends a ringing alarm: moves to the next one, stops the audio and returns to the normal state.
+ */
+static void stop_ringing_alarm()
+{
+  alarm_controller.advance_alarm();
+  alarm_controller.update_view();
+  state = State::normal;
+  alarm_trigger.stop();
+  digitalWrite(config::led_pin, LOW);
+}
+
+/**
  * @brief FreeRTOS task that continuously plays alarm audio when the startAlarmAudio flag is set.
  * @param pvParameters Unused task parameter.
  */
@@ -905,10 +917,22 @@ static void ap_server_task(void*)
 }
 
 /**
+ * @brief Silences the alarm before a firmware upload, so that audio does not read the SD card while the file is written.
+ */
+static void stop_alarm_for_upload()
+{
+  if (state != State::alarm)
+    return;
+  Logger::info("ALARM", "Stopped by firmware upload");
+  stop_ringing_alarm();
+}
+
+/**
  * @brief Registers the HA clock entity (when not in AP mode) and starts the HTTP server.
  */
 static void init_http_server()
 {
+  httpServer.set_upload_start_hook(stop_alarm_for_upload);
   if (state == State::AP)
   {
     httpServer.setup_captive_portal();
@@ -1056,11 +1080,7 @@ void loop()
     {
       if (auto_stop_fired)
         Logger::info("ALARM", "Auto-stop after 5 min");
-      alarm_controller.advance_alarm();
-      alarm_controller.update_view();
-      state = State::normal;
-      alarm_trigger.stop();
-      digitalWrite(config::led_pin, LOW);
+      stop_ringing_alarm();
       Audio_error audio_err = audio.take_last_error();
       if (audio_err == Audio_error::file_not_found)
         Logger::error("AUDIO", "Alarm file not found on SD");

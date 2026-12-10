@@ -56,6 +56,8 @@ class HttpServer
   bool get_show_next_day_after_noon() const { return show_next_day_after_noon_; }
   /// Message about the last failed Wi-Fi connection, shown on the config page. Must not contain user data.
   void set_wifi_error(const String& message) { wifi_error_ = message; }
+  /// Called when a firmware upload starts, so that nothing else keeps using the SD card (e.g. a ringing alarm).
+  void set_upload_start_hook(void (*hook)()) { upload_start_hook_ = hook; }
   /// Warning about a damaged configuration file, shown on the config page. Must not contain user data.
   void set_config_warning(const String& message) { config_warning_ = message; }
 
@@ -74,6 +76,8 @@ class HttpServer
   bool show_next_day_after_noon_ = false;
   String wifi_error_;
   String config_warning_;
+  void (*upload_start_hook_)() = nullptr;
+  bool upload_ok_ = false; ///< The firmware file of the current upload was written completely.
 
   /// MQTT is used only when a Home Assistant host is entered.
   bool is_mqtt_configured() const
