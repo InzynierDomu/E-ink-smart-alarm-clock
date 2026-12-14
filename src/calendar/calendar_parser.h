@@ -26,9 +26,8 @@ Simple_time parse_hhmm(const String& hhmm);
 std::vector<Calendar_event> parse_ical_json(const String& json);
 
 /**
- * @brief Parses the proxy response and tells a calendar with no events apart from a failed one.
- *        The proxy answers HTTP 200 with {"error":...} when it cannot download the calendar.
- * @param json Response body of the proxy.
+ * @brief Parses a calendar response and tells a calendar with no events apart from a failed fetch.
+ * @param json Response body.
  * @param events Receives the parsed events; left empty on failure.
  * @return true if the response was a JSON array (possibly empty), false otherwise.
  */

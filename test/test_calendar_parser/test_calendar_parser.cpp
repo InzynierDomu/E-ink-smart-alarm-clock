@@ -129,10 +129,10 @@ TEST_F(Calendar_parser_test, response_events_are_success)
   EXPECT_EQ(1u, events.size());
 }
 
-TEST_F(Calendar_parser_test, response_proxy_error_is_failure)
+TEST_F(Calendar_parser_test, response_object_is_failure)
 {
   std::vector<Calendar_event> events;
-  EXPECT_FALSE(parse_ical_response("{\"error\":\"Cannot fetch iCal URL\"}", events));
+  EXPECT_FALSE(parse_ical_response("{\"error\":\"failed\"}", events));
   EXPECT_TRUE(events.empty());
 }
 
