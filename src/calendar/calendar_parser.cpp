@@ -33,11 +33,18 @@ Simple_time parse_hhmm(const String& hhmm)
 std::vector<Calendar_event> parse_ical_json(const String& json)
 {
   std::vector<Calendar_event> events;
+  parse_ical_response(json, events);
+  return events;
+}
+
+bool parse_ical_response(const String& json, std::vector<Calendar_event>& events)
+{
+  events.clear();
 
   if (!json.startsWith("[") && !json.startsWith("{"))
   {
     Logger::error("CAL", "Response is not JSON");
-    return events;
+    return false;
   }
 
   JsonDocument doc;
@@ -45,13 +52,13 @@ std::vector<Calendar_event> parse_ical_json(const String& json)
   if (err)
   {
     Logger::error("CAL", "JSON parse error: " + String(err.c_str()));
-    return events;
+    return false;
   }
 
   if (!doc.is<JsonArray>())
   {
     Logger::error("CAL", "Expected JSON array from proxy");
-    return events;
+    return false;
   }
 
   for (JsonObject ev_obj : doc.as<JsonArray>())
@@ -72,7 +79,7 @@ std::vector<Calendar_event> parse_ical_json(const String& json)
     events.push_back(event);
   }
 
-  return events;
+  return true;
 }
 
 bool select_next_alarm(const std::vector<Calendar_event>& events, const DateTime& now, Simple_time& out)

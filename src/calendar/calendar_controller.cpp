@@ -99,7 +99,12 @@ bool Calendar_controller::fetch_ical(const String& ical_url, bool is_alarm, cons
   String payload = http.getString();
   http.end();
 
-  std::vector<Calendar_event> events = parse_ical_json(payload);
+  std::vector<Calendar_event> events;
+  if (!parse_ical_response(payload, events))
+  {
+    Logger::error(tag, is_alarm ? "No calendar data, alarm left unchanged" : "No calendar data, events left unchanged");
+    return false;
+  }
 
   if (is_alarm)
     apply_alarm_response(*alarm_controller, events, now);

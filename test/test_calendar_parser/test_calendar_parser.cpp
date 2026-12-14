@@ -112,3 +112,35 @@ TEST_F(Calendar_parser_test, parse_object_instead_of_array_returns_empty)
   auto events = parse_ical_json("{\"summary\":\"Meeting\",\"start\":\"10:00\",\"end\":\"11:00\"}");
   EXPECT_TRUE(events.empty());
 }
+
+// --- parse_ical_response: pusty kalendarz a nieudane pobranie ---
+
+TEST_F(Calendar_parser_test, response_empty_array_is_success)
+{
+  std::vector<Calendar_event> events;
+  EXPECT_TRUE(parse_ical_response("[]", events));
+  EXPECT_TRUE(events.empty());
+}
+
+TEST_F(Calendar_parser_test, response_events_are_success)
+{
+  std::vector<Calendar_event> events;
+  EXPECT_TRUE(parse_ical_response("[{\"summary\":\"A\",\"start\":\"06:30\",\"end\":\"07:00\"}]", events));
+  EXPECT_EQ(1u, events.size());
+}
+
+TEST_F(Calendar_parser_test, response_proxy_error_is_failure)
+{
+  std::vector<Calendar_event> events;
+  EXPECT_FALSE(parse_ical_response("{\"error\":\"Cannot fetch iCal URL\"}", events));
+  EXPECT_TRUE(events.empty());
+}
+
+TEST_F(Calendar_parser_test, response_not_json_or_truncated_is_failure)
+{
+  std::vector<Calendar_event> events;
+  EXPECT_FALSE(parse_ical_response("", events));
+  EXPECT_FALSE(parse_ical_response("<html>503</html>", events));
+  EXPECT_FALSE(parse_ical_response("[{\"summary\":\"A\"", events));
+  EXPECT_TRUE(events.empty());
+}
