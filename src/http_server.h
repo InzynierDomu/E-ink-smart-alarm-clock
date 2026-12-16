@@ -56,8 +56,12 @@ class HttpServer
   bool get_show_next_day_after_noon() const { return show_next_day_after_noon_; }
   /// Message about the last failed Wi-Fi connection, shown on the config page. Must not contain user data.
   void set_wifi_error(const String& message) { wifi_error_ = message; }
-  /// Called when a firmware upload starts, so that nothing else keeps using the SD card (e.g. a ringing alarm).
+  /// Called when a firmware or sound upload starts (and before an own sound is deleted), so that nothing else keeps using
+  /// the SD card (e.g. a ringing alarm).
   void set_upload_start_hook(void (*hook)()) { upload_start_hook_ = hook; }
+  /// Chooses the alarm sound by the file name in the sounds folder; an empty name (or an unsafe one) means the default sound.
+  void set_own_sound(const String& name);
+  String get_own_sound() const { return own_sound_; }
   /// Warning about a damaged configuration file, shown on the config page. Must not contain user data.
   void set_config_warning(const String& message) { config_warning_ = message; }
 
@@ -78,6 +82,10 @@ class HttpServer
   String config_warning_;
   void (*upload_start_hook_)() = nullptr;
   bool upload_ok_ = false; ///< The firmware file of the current upload was written completely.
+  String own_sound_; ///< Name of the chosen own sound in the sounds folder, empty for the default one.
+  String sound_upload_name_; ///< Safe name of the sound being uploaded, empty when the upload is refused.
+  String sound_upload_message_; ///< Reason of a refused or failed sound upload, shown to the user.
+  bool sound_upload_ok_ = false; ///< The sound of the current upload was saved and checked.
 
   /// MQTT is used only when a Home Assistant host is entered.
   bool is_mqtt_configured() const
@@ -91,6 +99,7 @@ class HttpServer
   String buildGoogleCalendarSection();
   String buildAudioSection();
   String buildHaSection();
+  String buildSoundsSection();
   String buildFirmwareUpdateSection();
   String buildLogsSection();
   String buildFooter();
@@ -99,6 +108,11 @@ class HttpServer
   void handleSave();
   void handleLogs();
   void handleLogsClear();
+  void handleSoundSelect();
+  void handleSoundDelete();
+  void handleSoundUploadData();
+  void handleSoundUploadDone();
+  bool storeOwnSound();
 
   bool loadConfigJson(JsonDocument& doc);
   bool saveConfigJson(const JsonDocument& doc);

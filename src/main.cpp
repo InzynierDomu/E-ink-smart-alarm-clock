@@ -253,6 +253,9 @@ void read_config()
   httpServer.set_show_next_day_after_noon(show_next_day_after_noon);
   calendar_controller.set_show_next_day_after_noon(show_next_day_after_noon);
 
+  // Own alarm sound (file name in /sounds); empty = the default /ringtone.wav
+  httpServer.set_own_sound(String(doc["ringtone"] | ""));
+
   // Audio config is hard-coded (44100 Hz, 70% volume) — not configurable via web UI
   // Audio_config audio_config;
   // audio_config.sample_rate = doc["sample_rate"];
@@ -1086,6 +1089,8 @@ void loop()
         Logger::error("AUDIO", "Alarm file not found on SD");
       else if (audio_err == Audio_error::mutex_timeout)
         Logger::error("AUDIO", "SD mutex timeout during alarm");
+      else if (audio_err == Audio_error::own_sound_missing)
+        Logger::warn("AUDIO", "Chosen own sound not found, the default sound was played");
     }
   }
   else if (state == State::welcome_screen)

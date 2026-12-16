@@ -17,6 +17,7 @@ enum class Audio_error : uint8_t
   none = 0,
   file_not_found,
   mutex_timeout,
+  own_sound_missing, ///< The chosen own sound could not be opened, the default one was played instead.
 };
 
 class Audio
@@ -31,10 +32,14 @@ class Audio
   void start();
   void wait_until_idle();
   Audio_error take_last_error();
+  /// Chooses the sound played by the alarm: a full path on the SD card, or an empty string for the default sound.
+  bool set_sound(const String& path);
 
   private:
+  String sound_path;
+  uint32_t current_rate = 0;
   volatile bool stop_requested = true;
   volatile Audio_error last_error = Audio_error::none;
-  const uint16_t audio_buffer_size = 512;
+  static constexpr uint16_t audio_buffer_size = 512;
   Audio_config config;
 };

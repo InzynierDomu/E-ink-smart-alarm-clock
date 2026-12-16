@@ -10,13 +10,56 @@
 #include "html_escape.h"
 #include "logger.h"
 #include "sd_config_fs.h"
+#include "sound_files.h"
 
 #include <ArduinoJson.h>
 #include <SD.h>
+#include <algorithm>
 #include <freertos/semphr.h>
+#include <memory>
+#include <vector>
 
 
 extern SemaphoreHandle_t g_sd_mutex;
+
+namespace
+{
+const char* const sound_tmp_path = "/sounds/.upload.tmp"; ///< Where an uploaded sound is written until it is checked.
+
+/// Holds the SD card mutex for the lifetime of the object.
+class Sd_lock
+{
+  public:
+  explicit Sd_lock(uint32_t wait_ms = 5000)
+  : taken_(xSemaphoreTake(g_sd_mutex, pdMS_TO_TICKS(wait_ms)) == pdTRUE)
+  {}
+  ~Sd_lock()
+  {
+    if (taken_)
+      xSemaphoreGive(g_sd_mutex);
+  }
+  Sd_lock(const Sd_lock&) = delete;
+  Sd_lock& operator=(const Sd_lock&) = delete;
+  bool ok() const
+  {
+    return taken_;
+  }
+
+  private:
+  bool taken_;
+};
+
+String own_sound_path(const String& name)
+{
+  return String(sound_files::folder) + "/" + name;
+}
+
+/// True for a name that is already in the form produced by sound_files::sanitize_name.
+bool is_safe_sound_name(const String& name)
+{
+  return !name.isEmpty() && sound_files::sanitize_name(name.c_str()) == name.c_str();
+}
+} // namespace
 
 
 /**
@@ -47,6 +90,10 @@ void HttpServer::begin()
   server_.on("/config_page_style.css", HTTP_GET, [this]() { server_.send(200, "text/css", config_page_style_css); });
   server_.on("/logs", HTTP_GET, [this]() { this->handleLogs(); });
   server_.on("/logs/clear", HTTP_POST, [this]() { this->handleLogsClear(); });
+  server_.on("/sounds/select", HTTP_POST, [this]() { this->handleSoundSelect(); });
+  server_.on("/sounds/delete", HTTP_POST, [this]() { this->handleSoundDelete(); });
+  server_.on(
+      "/sounds/upload", HTTP_POST, [this]() { this->handleSoundUploadDone(); }, [this]() { this->handleSoundUploadData(); });
 
   server_.on(
       "/upload_firmware",
@@ -584,6 +631,386 @@ String HttpServer::buildHaSection()
 }
 
 /**
+ * @brief Chooses the alarm sound by the file name in the sounds folder.
+ * @param name File name from sound_files::sanitize_name; empty or unsafe means the default sound.
+ */
+void HttpServer::set_own_sound(const String& name)
+{
+  own_sound_ = is_safe_sound_name(name) ? name : String();
+  audio_.set_sound(own_sound_.isEmpty() ? String() : own_sound_path(own_sound_));
+}
+
+/**
+ * @brief Writes the chosen own sound to the configuration file, without touching other settings.
+ * @return true if the configuration was saved.
+ */
+bool HttpServer::storeOwnSound()
+{
+  JsonDocument doc;
+  if (!loadConfigJson(doc))
+    return false;
+  doc["ringtone"] = own_sound_;
+  return saveConfigJson(doc);
+}
+
+/**
+ * @brief Builds the HTML section for choosing, uploading and deleting own alarm sounds.
+ * @return String containing the HTML for the sounds section.
+ */
+String HttpServer::buildSoundsSection()
+{
+  std::vector<std::pair<String, size_t>> sounds;
+  bool sd_busy = false;
+  {
+    Sd_lock lock(2000);
+    if (!lock.ok())
+    {
+      sd_busy = true;
+    }
+    else if (SD.exists(sound_files::folder))
+    {
+      File dir = SD.open(sound_files::folder);
+      for (File f = dir.openNextFile(); f; f = dir.openNextFile())
+      {
+        const String name = f.name();
+        if (!f.isDirectory() && is_safe_sound_name(name))
+          sounds.emplace_back(name, f.size());
+      }
+      if (dir)
+        dir.close();
+    }
+  }
+  std::sort(sounds.begin(), sounds.end(), [](const std::pair<String, size_t>& a, const std::pair<String, size_t>& b) {
+    return a.first < b.first;
+  });
+
+  String html;
+  html += R"rawHTML(
+  <br><div class="section">
+    <div class="section-title">🎵 Dźwięk alarmu</div>
+    <p style="color:#cbd5e1;font-size:0.95em;margin-bottom:12px;">Wybierz dźwięk alarmu albo wgraj własny. Własne dźwięki są zapisane na karcie SD w folderze <strong>sounds</strong>. Wybór działa od razu, bez restartu.</p>
+)rawHTML";
+  if (sd_busy)
+    html += "<p style=\"color:#fbbf24;font-size:14px;\">Karta SD jest zajęta, odśwież stronę za chwilę.</p>";
+
+  html += "<label style=\"display:block;margin-bottom:8px;\"><input type=\"radio\" name=\"snd\" data-name=\"\" onchange=\"pickSound(this)\"";
+  if (own_sound_.isEmpty())
+    html += " checked";
+  html += "> Domyślny dźwięk</label>";
+  for (const auto& sound : sounds)
+  {
+    html += "<div style=\"display:flex;align-items:center;gap:8px;margin-bottom:8px;\">"
+            "<label style=\"flex:1;word-break:break-all;\"><input type=\"radio\" name=\"snd\" data-name=\"" +
+            html_value(sound.first) + "\" onchange=\"pickSound(this)\"";
+    if (sound.first == own_sound_)
+      html += " checked";
+    html += "> " + html_value(sound.first) + " (" + String((sound.second + 1023) / 1024) +
+            " KB)</label><button type=\"button\" data-name=\"" + html_value(sound.first) +
+            "\" onclick=\"deleteSound(this)\" style=\"width:auto;padding:6px 14px;\">Usuń</button></div>";
+  }
+  if (sounds.empty())
+    html += "<p style=\"color:#94a3b8;font-size:14px;margin:8px 0;\">Nie wgrano jeszcze własnych dźwięków.</p>";
+
+  html += R"rawHTML(
+    <div style="margin-top:16px;border-top:1px solid #334155;padding-top:16px;">
+      <div style="font-weight:600;margin-bottom:6px;">Wgraj własny dźwięk</div>
+      <div style="font-size:13px;color:#94a3b8;margin-bottom:10px;">Plik WAV (bez kompresji, 16 bit, mono lub stereo, 8-48 kHz), do 8 MB, czyli około 45 sekund w jakości płyty CD. Maksymalnie )rawHTML";
+  html += String(sound_files::max_files);
+  html += R"rawHTML( własnych dźwięków. Plik o tej samej nazwie zastąpi poprzedni.</div>
+      <input type="file" id="snd-file" accept=".wav,audio/wav" style="margin-bottom:10px;max-width:100%;">
+      <div id="snd-bar" style="display:none;margin-bottom:10px;">
+        <div style="background:#334155;border-radius:6px;height:10px;width:100%;overflow:hidden;">
+          <div id="snd-fill" style="background:#2563eb;height:100%;width:0%;transition:width .2s;"></div>
+        </div>
+      </div>
+      <button type="button" id="snd-btn" onclick="uploadSound()" style="width:100%;">Wgraj dźwięk</button>
+    </div>
+    <div id="snd-status" style="font-size:14px;color:#94a3b8;margin-top:10px;"></div>
+  </div>
+  <script>
+  function sndStatus(text) { document.getElementById('snd-status').textContent = text; }
+  function sndPost(url, name, done) {
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', url);
+    xhr.setRequestHeader('Content-Type', 'application/x-www-form-urlencoded');
+    xhr.onload = function () { done(xhr.status === 200, xhr.responseText); };
+    xhr.onerror = function () { done(false, 'Błąd połączenia.'); };
+    xhr.send('name=' + encodeURIComponent(name));
+  }
+  function pickSound(el) {
+    sndStatus('Zapisuję wybór...');
+    sndPost('/sounds/select', el.dataset.name, function (ok, text) {
+      if (ok) { sndStatus('Wybrano dźwięk alarmu.'); }
+      else { sndStatus('Błąd: ' + text); setTimeout(function () { location.reload(); }, 2500); }
+    });
+  }
+  function deleteSound(btn) {
+    if (!confirm('Usunąć dźwięk ' + btn.dataset.name + '?')) return;
+    sndStatus('Usuwam...');
+    sndPost('/sounds/delete', btn.dataset.name, function (ok, text) {
+      if (ok) { location.reload(); } else { sndStatus('Błąd: ' + text); }
+    });
+  }
+  function uploadSound() {
+    var input = document.getElementById('snd-file'), file = input.files[0];
+    if (!file) { sndStatus('Najpierw wybierz plik .wav.'); return; }
+    if (!/\.wav$/i.test(file.name)) { sndStatus('Plik musi mieć rozszerzenie .wav.'); return; }
+    if (file.size > 8 * 1024 * 1024) { sndStatus('Plik jest za duży (maksymalnie 8 MB).'); return; }
+    var btn = document.getElementById('snd-btn'), bar = document.getElementById('snd-bar'), fill = document.getElementById('snd-fill');
+    btn.disabled = true; bar.style.display = ''; fill.style.width = '0%'; sndStatus('Wysyłanie...');
+    var form = new FormData();
+    form.append('sound', file, file.name);
+    var xhr = new XMLHttpRequest();
+    xhr.open('POST', '/sounds/upload');
+    xhr.upload.onprogress = function (e) { if (e.lengthComputable) fill.style.width = Math.round(e.loaded / e.total * 100) + '%'; };
+    xhr.onload = function () {
+      if (xhr.status === 200) { fill.style.width = '100%'; sndStatus('Dźwięk wgrany.'); location.reload(); }
+      else { sndStatus('Błąd: ' + xhr.responseText); btn.disabled = false; }
+    };
+    xhr.onerror = function () { sndStatus('Błąd połączenia.'); btn.disabled = false; };
+    xhr.send(form);
+  }
+  </script>
+  )rawHTML";
+  return html;
+}
+
+/**
+ * @brief Handles POST /sounds/select — chooses the alarm sound ("name" empty = default) and stores the choice.
+ */
+void HttpServer::handleSoundSelect()
+{
+  const String name = server_.arg("name");
+  if (!name.isEmpty())
+  {
+    if (!is_safe_sound_name(name))
+    {
+      server_.send(400, "text/plain; charset=utf-8", "Niepoprawna nazwa pliku.");
+      return;
+    }
+    Sd_lock lock(2000);
+    if (!lock.ok())
+    {
+      server_.send(500, "text/plain; charset=utf-8", "Karta SD jest zajęta, spróbuj ponownie.");
+      return;
+    }
+    if (!SD.exists(own_sound_path(name)))
+    {
+      server_.send(404, "text/plain; charset=utf-8", "Nie ma takiego pliku na karcie SD.");
+      return;
+    }
+  }
+
+  if (upload_start_hook_)
+    upload_start_hook_();
+  const String previous = own_sound_;
+  set_own_sound(name);
+  if (!storeOwnSound())
+  {
+    set_own_sound(previous);
+    server_.send(500, "text/plain; charset=utf-8", "Nie udało się zapisać wyboru na karcie SD. Sprawdź kartę i spróbuj ponownie.");
+    return;
+  }
+  Logger::info("SOUND", name.isEmpty() ? String("Default sound chosen") : "Own sound chosen: " + name);
+  server_.send(200, "text/plain; charset=utf-8", "OK");
+}
+
+/**
+ * @brief Handles POST /sounds/delete — removes an own sound; when it was chosen, the default sound is chosen again.
+ */
+void HttpServer::handleSoundDelete()
+{
+  const String name = server_.arg("name");
+  if (!is_safe_sound_name(name))
+  {
+    server_.send(400, "text/plain; charset=utf-8", "Niepoprawna nazwa pliku.");
+    return;
+  }
+
+  if (upload_start_hook_)
+    upload_start_hook_();
+  if (name == own_sound_)
+  {
+    set_own_sound(String());
+    if (!storeOwnSound())
+      Logger::warn("SOUND", "Could not store the default sound choice after a delete");
+  }
+
+  bool removed = false;
+  {
+    Sd_lock lock(2000);
+    if (!lock.ok())
+    {
+      server_.send(500, "text/plain; charset=utf-8", "Karta SD jest zajęta, spróbuj ponownie.");
+      return;
+    }
+    removed = SD.remove(own_sound_path(name));
+  }
+  if (!removed)
+  {
+    server_.send(500, "text/plain; charset=utf-8", "Nie udało się usunąć pliku z karty SD.");
+    return;
+  }
+  Logger::info("SOUND", "Own sound deleted: " + name);
+  server_.send(200, "text/plain; charset=utf-8", "OK");
+}
+
+/**
+ * @brief Receives an uploaded sound chunk by chunk into a temporary file, checks it at the end and gives it its final name.
+ *        Failures are remembered in sound_upload_message_ and reported by handleSoundUploadDone.
+ */
+void HttpServer::handleSoundUploadData()
+{
+  HTTPUpload& upload = server_.upload();
+  static File file;
+
+  if (upload.status == UPLOAD_FILE_START)
+  {
+    sound_upload_ok_ = false;
+    sound_upload_message_ = "";
+    sound_upload_name_ = String(sound_files::sanitize_name(upload.filename.c_str()).c_str());
+    if (sound_upload_name_.isEmpty())
+    {
+      sound_upload_message_ = "Plik musi mieć rozszerzenie .wav, a nazwa najwyżej " + String(sound_files::max_name_length - 4) + " znaków.";
+      return;
+    }
+    if (upload_start_hook_)
+      upload_start_hook_();
+
+    Sd_lock lock(2000);
+    if (!lock.ok())
+    {
+      sound_upload_name_ = "";
+      sound_upload_message_ = "Karta SD jest zajęta, spróbuj ponownie.";
+      return;
+    }
+    if (!SD.exists(sound_files::folder))
+      SD.mkdir(sound_files::folder);
+
+    size_t count = 0;
+    File dir = SD.open(sound_files::folder);
+    for (File f = dir.openNextFile(); f; f = dir.openNextFile())
+    {
+      if (!f.isDirectory() && f.name()[0] != '.')
+        ++count;
+    }
+    if (dir)
+      dir.close();
+    if (count >= sound_files::max_files && !SD.exists(own_sound_path(sound_upload_name_)))
+    {
+      sound_upload_name_ = "";
+      sound_upload_message_ = "Jest już " + String(sound_files::max_files) + " własnych dźwięków. Usuń któryś i spróbuj ponownie.";
+      return;
+    }
+
+    if (SD.exists(sound_tmp_path))
+      SD.remove(sound_tmp_path);
+    file = SD.open(sound_tmp_path, FILE_WRITE);
+    if (!file)
+    {
+      sound_upload_name_ = "";
+      sound_upload_message_ = "Nie udało się zapisać pliku na karcie SD. Sprawdź kartę i spróbuj ponownie.";
+    }
+  }
+  else if (upload.status == UPLOAD_FILE_WRITE)
+  {
+    if (!file)
+      return; // refused or failed earlier
+    Sd_lock lock(2000);
+    const bool too_big = upload.totalSize > sound_files::max_file_size;
+    if (too_big || !lock.ok() || file.write(upload.buf, upload.currentSize) != upload.currentSize)
+    {
+      sound_upload_message_ = too_big ? String("Plik jest za duży (maksymalnie 8 MB).")
+                                      : String("Nie udało się zapisać pliku na karcie SD. Sprawdź kartę i spróbuj ponownie.");
+      file.close();
+      if (lock.ok())
+        SD.remove(sound_tmp_path);
+      sound_upload_name_ = "";
+    }
+  }
+  else if (upload.status == UPLOAD_FILE_END)
+  {
+    if (!file)
+      return;
+    file.close();
+
+    Sd_lock lock(5000);
+    if (!lock.ok())
+    {
+      sound_upload_message_ = "Karta SD jest zajęta, spróbuj ponownie.";
+      return;
+    }
+
+    size_t size = 0;
+    size_t head_length = 0;
+    std::vector<uint8_t> head(sound_files::header_scan_size);
+    File saved = SD.open(sound_tmp_path, FILE_READ);
+    if (saved)
+    {
+      size = saved.size();
+      head_length = saved.read(head.data(), head.size());
+      saved.close();
+    }
+
+    sound_files::Wav_info info;
+    const sound_files::Wav_check result = sound_files::check_wav(head.data(), head_length, info);
+    const String target = own_sound_path(sound_upload_name_);
+    if (size == 0 || size != upload.totalSize)
+    {
+      // read the size back: a failing card can accept writes and still lose data
+      sound_upload_message_ = "Nie udało się zapisać pliku na karcie SD. Sprawdź kartę i spróbuj ponownie.";
+    }
+    else if (result != sound_files::Wav_check::ok)
+    {
+      sound_upload_message_ = sound_files::describe(result);
+    }
+    else
+    {
+      if (SD.exists(target))
+        SD.remove(target);
+      if (SD.rename(sound_tmp_path, target))
+        sound_upload_ok_ = true;
+      else
+        sound_upload_message_ = "Nie udało się zapisać pliku na karcie SD. Sprawdź kartę i spróbuj ponownie.";
+    }
+    if (!sound_upload_ok_ && SD.exists(sound_tmp_path))
+      SD.remove(sound_tmp_path);
+    Serial.printf("Sound upload finished: %s, size=%u, ok=%d\n", sound_upload_name_.c_str(), (unsigned)size, sound_upload_ok_);
+  }
+  else if (upload.status == UPLOAD_FILE_ABORTED)
+  {
+    sound_upload_ok_ = false;
+    if (file)
+      file.close();
+    Sd_lock lock(2000);
+    if (lock.ok() && SD.exists(sound_tmp_path))
+      SD.remove(sound_tmp_path);
+    Serial.println("Sound upload aborted");
+  }
+}
+
+/**
+ * @brief Answers the POST /sounds/upload request once all chunks were handled.
+ */
+void HttpServer::handleSoundUploadDone()
+{
+  const bool ok = sound_upload_ok_;
+  const String message = sound_upload_message_;
+  const String name = sound_upload_name_;
+  sound_upload_ok_ = false;
+  sound_upload_message_ = "";
+  sound_upload_name_ = "";
+  if (!ok)
+  {
+    Logger::warn("SOUND", "Sound upload failed");
+    server_.send(400, "text/plain; charset=utf-8", message.isEmpty() ? String("Nie udało się wgrać dźwięku.") : message);
+    return;
+  }
+  Logger::info("SOUND", "Own sound uploaded: " + name);
+  server_.send(200, "text/plain; charset=utf-8", "OK");
+}
+
+/**
  * @brief Builds the HTML section for uploading firmware via the browser.
  * @return String containing the HTML for the firmware update section.
  */
@@ -773,7 +1200,8 @@ void HttpServer::handleRoot()
                       "<button type=\"submit\">Zapisz konfigurację</button>"
                       "</div></form>");
 
-  // chunk 4: firmware + logs + footer + scripts
+  // chunk 4: alarm sounds, then firmware + logs + footer + scripts
+  server_.sendContent(buildSoundsSection());
   server_.sendContent(buildFirmwareUpdateSection() + buildLogsSection() + buildFooter() +
                       "<script>"
                       "document.getElementById('loading-overlay').classList.add('hidden');"
