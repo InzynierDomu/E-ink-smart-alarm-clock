@@ -5,12 +5,15 @@
 
 #include "logger.h"
 
+#include "log_files.h"
+
 #include <SD.h>
 #include <time.h>
 
 extern SemaphoreHandle_t sd_mutex;
 
 String Logger::_path;
+String Logger::_old_path;
 size_t Logger::_max_bytes;
 SemaphoreHandle_t Logger::_sd_mutex = nullptr;
 
@@ -25,6 +28,7 @@ SemaphoreHandle_t g_sd_mutex = nullptr;
 void Logger::setup(const String& path, size_t max_kb)
 {
   _path = path;
+  _old_path = path.isEmpty() ? String() : String(old_log_path(path.c_str()).c_str());
   _max_bytes = max_kb * 1024;
   if (!_sd_mutex)
   {
@@ -40,6 +44,14 @@ void Logger::setup(const String& path, size_t max_kb)
 const String& Logger::path()
 {
   return _path;
+}
+
+/**
+ * @brief Returns the path to the file with the previous log.
+ */
+const String& Logger::old_path()
+{
+  return _old_path;
 }
 
 /**
@@ -87,7 +99,8 @@ String Logger::timestamp()
 }
 
 /**
- * @brief Deletes the log file if it exceeds the maximum allowed size.
+ * @brief Moves the log file to the history file if it exceeds the maximum allowed size.
+ *        The previous history is deleted, so the log never takes more than twice the limit.
  */
 void Logger::rotate_if_needed()
 {
@@ -98,8 +111,12 @@ void Logger::rotate_if_needed()
     return;
   size_t size = f.size();
   f.close();
-  if (size > _max_bytes)
-    SD.remove(_path);
+  if (size <= _max_bytes)
+    return;
+  if (SD.exists(_old_path))
+    SD.remove(_old_path);
+  if (!SD.rename(_path, _old_path))
+    SD.remove(_path); // never let a failed move leave an oversized file growing
 }
 
 /**

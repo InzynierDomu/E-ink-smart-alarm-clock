@@ -36,3 +36,8 @@ TEST_F(Logger_test, no_sd_access_when_path_empty)
   Logger::info("TAG", "no path");
   EXPECT_EQ(SD.open_count, 0);
 }
+
+TEST_F(Logger_test, history_file_is_named_next_to_the_log)
+{
+  EXPECT_EQ(String("/test.old.log"), Logger::old_path());
+}

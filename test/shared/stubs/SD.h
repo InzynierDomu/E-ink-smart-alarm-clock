@@ -29,6 +29,7 @@ struct SD_Class
   File open(const String&, const char*) { open_count++; return File{false}; }
   bool exists(const String&) { return exists_result; }
   void remove(const String&) {}
+  bool rename(const String&, const String&) { return true; }
 
   void reset() { open_count = 0; exists_result = false; }
 };

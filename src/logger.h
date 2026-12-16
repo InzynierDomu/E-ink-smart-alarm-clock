@@ -23,6 +23,8 @@ class Logger
   static void warn(const String& tag, const String& msg);
   static void error(const String& tag, const String& msg);
   static const String& path();
+  /// File with the previous log: the current file moves here when it gets full, the older history is deleted.
+  static const String& old_path();
 
   private:
   static void write(LogLevel level, const String& tag, const String& msg);
@@ -31,6 +33,7 @@ class Logger
   static String timestamp();
 
   static String _path;
+  static String _old_path;
   static size_t _max_bytes;
   static SemaphoreHandle_t _sd_mutex;
 };

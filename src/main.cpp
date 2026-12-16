@@ -37,6 +37,7 @@
 #include <ArduinoJson.h>
 #include <DNSServer.h>
 #include <esp_mac.h>
+#include <ESPmDNS.h>
 #include <esp_wifi.h>
 #include <HTTPClient.h>
 #include <SD.h>
@@ -931,10 +932,26 @@ static void stop_alarm_for_upload()
 }
 
 /**
+ * @brief Makes the config page reachable by name (http://budzik.local), in the home network and in AP mode.
+ *        Android does not resolve .local names, so the address on the screen stays the universal way in.
+ */
+static void init_mdns()
+{
+  if (!MDNS.begin(config::mdns_hostname))
+  {
+    Logger::warn("MDNS", "Could not start mDNS");
+    return;
+  }
+  MDNS.addService("http", "tcp", 80);
+  Logger::info("MDNS", String("Config page at http://") + config::mdns_hostname + ".local");
+}
+
+/**
  * @brief Registers the HA clock entity (when not in AP mode) and starts the HTTP server.
  */
 static void init_http_server()
 {
+  init_mdns();
   httpServer.set_upload_start_hook(stop_alarm_for_upload);
   if (state == State::AP)
   {

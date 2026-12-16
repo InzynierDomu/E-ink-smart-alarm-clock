@@ -686,7 +686,7 @@ String HttpServer::buildSoundsSection()
 
   String html;
   html += R"rawHTML(
-  <br><div class="section">
+  <div class="section">
     <div class="section-title">🎵 Dźwięk alarmu</div>
     <p style="color:#cbd5e1;font-size:0.95em;margin-bottom:12px;">Wybierz dźwięk alarmu albo wgraj własny. Własne dźwięki są zapisane na karcie SD w folderze <strong>sounds</strong>. Wybór działa od razu, bez restartu.</p>
 )rawHTML";
@@ -717,13 +717,19 @@ String HttpServer::buildSoundsSection()
       <div style="font-size:13px;color:#94a3b8;margin-bottom:10px;">Plik WAV (bez kompresji, 16 bit, mono lub stereo, 8-48 kHz), do 8 MB, czyli około 45 sekund w jakości płyty CD. Maksymalnie )rawHTML";
   html += String(sound_files::max_files);
   html += R"rawHTML( własnych dźwięków. Plik o tej samej nazwie zastąpi poprzedni.</div>
-      <input type="file" id="snd-file" accept=".wav,audio/wav" style="margin-bottom:10px;max-width:100%;">
-      <div id="snd-bar" style="display:none;margin-bottom:10px;">
+      <div id="snd-drop" onclick="document.getElementById('snd-file').click()" style="border:2px dashed #94a3b8;border-radius:10px;padding:32px 20px;text-align:center;cursor:pointer;transition:.2s;user-select:none;box-sizing:border-box;margin-bottom:12px;">
+        <div style="font-size:26px">🎵</div>
+        <div style="font-weight:600;margin:8px 0 4px">Kliknij lub przeciągnij plik .wav</div>
+        <div style="font-size:13px;color:#94a3b8">dźwięk alarmu</div>
+        <input type="file" id="snd-file" accept=".wav,audio/wav" style="display:none">
+      </div>
+      <div id="snd-fname" style="display:none;font-size:13px;color:#94a3b8;margin-bottom:12px;"></div>
+      <div id="snd-bar" style="display:none;margin-bottom:12px;">
         <div style="background:#334155;border-radius:6px;height:10px;width:100%;overflow:hidden;">
           <div id="snd-fill" style="background:#2563eb;height:100%;width:0%;transition:width .2s;"></div>
         </div>
       </div>
-      <button type="button" id="snd-btn" onclick="uploadSound()" style="width:100%;">Wgraj dźwięk</button>
+      <button type="button" id="snd-btn" onclick="uploadSound()" disabled style="width:100%;">Wgraj dźwięk</button>
     </div>
     <div id="snd-status" style="font-size:14px;color:#94a3b8;margin-top:10px;"></div>
   </div>
@@ -751,11 +757,29 @@ String HttpServer::buildSoundsSection()
       if (ok) { location.reload(); } else { sndStatus('Błąd: ' + text); }
     });
   }
-  function uploadSound() {
-    var input = document.getElementById('snd-file'), file = input.files[0];
-    if (!file) { sndStatus('Najpierw wybierz plik .wav.'); return; }
+  var sndFile = null;
+  function setSoundFile(file) {
+    var btn = document.getElementById('snd-btn'), name = document.getElementById('snd-fname');
+    sndFile = null; btn.disabled = true; name.style.display = 'none';
+    if (!file) return;
     if (!/\.wav$/i.test(file.name)) { sndStatus('Plik musi mieć rozszerzenie .wav.'); return; }
     if (file.size > 8 * 1024 * 1024) { sndStatus('Plik jest za duży (maksymalnie 8 MB).'); return; }
+    sndFile = file;
+    name.textContent = file.name + ' (' + Math.round(file.size / 1024) + ' KB)';
+    name.style.display = '';
+    btn.disabled = false;
+    sndStatus('');
+  }
+  (function () {
+    var drop = document.getElementById('snd-drop');
+    document.getElementById('snd-file').onchange = function (e) { setSoundFile(e.target.files[0]); };
+    drop.ondragover = function (e) { e.preventDefault(); drop.style.borderColor = '#2563eb'; drop.style.background = '#eff6ff'; };
+    drop.ondragleave = function () { drop.style.borderColor = '#94a3b8'; drop.style.background = ''; };
+    drop.ondrop = function (e) { e.preventDefault(); drop.style.borderColor = '#94a3b8'; drop.style.background = ''; setSoundFile(e.dataTransfer.files[0]); };
+  })();
+  function uploadSound() {
+    var file = sndFile;
+    if (!file) { sndStatus('Najpierw wybierz plik .wav.'); return; }
     var btn = document.getElementById('snd-btn'), bar = document.getElementById('snd-bar'), fill = document.getElementById('snd-fill');
     btn.disabled = true; bar.style.display = ''; fill.style.width = '0%'; sndStatus('Wysyłanie...');
     var form = new FormData();
@@ -1018,7 +1042,7 @@ String HttpServer::buildFirmwareUpdateSection()
 {
   String html;
   html += R"rawHTML(
-  <br><div class="section">
+  <div class="section">
     <div class="section-title">🛠️ Aktualizacja firmware</div>
     <p style="color:#cbd5e1;font-size:0.95em;margin-bottom:16px;">Obecna wersja: <strong>)rawHTML";
   html += config::version;
@@ -1106,45 +1130,64 @@ String HttpServer::buildLogsSection()
 }
 
 /**
- * @brief Handles the GET /logs request — sends the log file as a downloadable attachment.
+ * @brief Handles the GET /logs request — sends the previous log followed by the current one as one downloadable file.
  */
 void HttpServer::handleLogs()
 {
-  if (!SD.exists(Logger::path()))
-  {
-    server_.send(404, "text/plain; charset=utf-8", "Brak pliku logów.");
-    return;
-  }
-
-  if (xSemaphoreTake(g_sd_mutex, pdMS_TO_TICKS(5000)) != pdTRUE)
+  Sd_lock lock(5000);
+  if (!lock.ok())
   {
     server_.send(500, "text/plain; charset=utf-8", "Karta SD jest zajęta, spróbuj ponownie.");
     return;
   }
 
-  File f = SD.open(Logger::path(), "r");
-  if (f && f.size() > 0)
+  const String paths[] = {Logger::old_path(), Logger::path()}; // oldest first
+  File files[2];
+  size_t total = 0;
+  for (int i = 0; i < 2; ++i)
   {
-    server_.sendHeader("Content-Disposition", "attachment; filename=\"logs.txt\"");
-    server_.streamFile(f, "text/plain; charset=utf-8");
+    if (!paths[i].isEmpty() && SD.exists(paths[i]))
+      files[i] = SD.open(paths[i], "r");
+    if (files[i])
+      total += files[i].size();
   }
-  else
+  if (total == 0)
   {
-    server_.send(500, "text/plain; charset=utf-8", "Nie można odczytać pliku logów.");
+    for (File& f : files)
+    {
+      if (f)
+        f.close();
+    }
+    server_.send(404, "text/plain; charset=utf-8", "Brak pliku logów.");
+    return;
   }
-  if (f)
+
+  server_.sendHeader("Content-Disposition", "attachment; filename=\"logs.txt\"");
+  server_.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server_.send(200, "text/plain; charset=utf-8", "");
+  uint8_t buffer[512];
+  for (File& f : files)
+  {
+    if (!f)
+      continue;
+    size_t n;
+    while ((n = f.read(buffer, sizeof(buffer))) > 0)
+      server_.sendContent(reinterpret_cast<const char*>(buffer), n);
     f.close();
-  xSemaphoreGive(g_sd_mutex);
+  }
+  server_.sendContent("");
 }
 
 /**
- * @brief Handles the POST /logs/clear request — deletes the log file and redirects to the main page.
+ * @brief Handles the POST /logs/clear request — deletes the log and its history and redirects to the main page.
  */
 void HttpServer::handleLogsClear()
 {
-  if (SD.exists(Logger::path()))
+  const String paths[] = {Logger::old_path(), Logger::path()};
+  for (const String& path : paths)
   {
-    SD.remove(Logger::path());
+    if (!path.isEmpty() && SD.exists(path))
+      SD.remove(path);
   }
   server_.sendHeader("Location", "/");
   server_.send(303);
@@ -1181,6 +1224,12 @@ void HttpServer::handleRoot()
                       "<title>Konfiguracja - Inteligentny alarm na e-ink</title>"
                       "<style>");
   server_.sendContent(config_page_style_css);
+  server_.sendContent(".tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:20px;border-bottom:2px solid #334155;}"
+                      ".tabs .tab-btn{width:auto;margin:0 0 -2px 0;padding:10px 20px;background:none;box-shadow:none;color:#94a3b8;"
+                      "border-radius:8px 8px 0 0;border-bottom:2px solid transparent;}"
+                      ".tabs .tab-btn:hover{transform:none;box-shadow:none;color:#e2e8f0;}"
+                      ".tabs .tab-btn.active{color:#60a5fa;border-bottom-color:#60a5fa;}"
+                      ".tab-pane{display:none;}.tab-pane.active{display:block;}");
 
   // chunk 2: body open + loading overlay + form header
   server_.sendContent("</style></head><body>"
@@ -1192,19 +1241,40 @@ void HttpServer::handleRoot()
                       "<div class=\"top-bar\"><div class=\"logo-section\">"
                       "<div class=\"logo-text\"><h1>Konfiguracja urządzenia</h1></div>"
                       "</div><div class=\"header-spacer\"></div></div>"
+                      "<div class=\"tabs\">"
+                      "<button type=\"button\" class=\"tab-btn\" data-tab=\"settings\" onclick=\"showTab('settings')\">Ustawienia</button>"
+                      "<button type=\"button\" class=\"tab-btn\" data-tab=\"audio\" onclick=\"showTab('audio')\">Audio</button>"
+                      "<button type=\"button\" class=\"tab-btn\" data-tab=\"update\" onclick=\"showTab('update')\">Aktualizacja</button>"
+                      "<button type=\"button\" class=\"tab-btn\" data-tab=\"logs\" onclick=\"showTab('logs')\">Logi</button>"
+                      "</div>"
+                      "<div id=\"tab-settings\" class=\"tab-pane\">"
                       "<form method=\"POST\" action=\"/save\">");
 
   // chunk 3: all config sections + save button in one go
   server_.sendContent(buildWifiSection() + buildWeatherSection() + buildGoogleCalendarSection() + buildHaSection() +
                       "<div class=\"button-group\">"
                       "<button type=\"submit\">Zapisz konfigurację</button>"
-                      "</div></form>");
+                      "</div></form></div>");
 
-  // chunk 4: alarm sounds, then firmware + logs + footer + scripts
+  // chunk 4: tabs with alarm sounds, firmware and logs, then footer + scripts
+  server_.sendContent("<div id=\"tab-audio\" class=\"tab-pane\">");
   server_.sendContent(buildSoundsSection());
-  server_.sendContent(buildFirmwareUpdateSection() + buildLogsSection() + buildFooter() +
+  server_.sendContent("</div><div id=\"tab-update\" class=\"tab-pane\">");
+  server_.sendContent(buildFirmwareUpdateSection());
+  server_.sendContent("</div><div id=\"tab-logs\" class=\"tab-pane\">");
+  server_.sendContent(buildLogsSection());
+  server_.sendContent("</div>");
+  server_.sendContent(buildFooter() +
                       "<script>"
                       "document.getElementById('loading-overlay').classList.add('hidden');"
+                      // Tabs: the chosen one is kept in the address (#audio), so a reload stays on it.
+                      "function showTab(n){"
+                      "document.querySelectorAll('.tab-pane').forEach(function(p){p.classList.toggle('active',p.id==='tab-'+n);});"
+                      "document.querySelectorAll('.tab-btn').forEach(function(b){b.classList.toggle('active',b.dataset.tab===n);});"
+                      "history.replaceState(null,'','#'+n);"
+                      "}"
+                      "(function(){var h=location.hash.slice(1);"
+                      "showTab(['settings','audio','update','logs'].indexOf(h)>=0?h:'settings');})();"
                       // Password fields: browsers (Chrome, Edge) may blank pre-filled password inputs
                       // without user interaction. Track which fields the user actually focused; on
                       // submit, restore the original server value for any untouched-but-now-empty field.
