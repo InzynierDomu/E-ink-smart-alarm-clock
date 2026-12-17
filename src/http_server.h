@@ -108,6 +108,8 @@ class HttpServer
   void handleSave();
   void handleLogs();
   void handleLogsClear();
+  void handleUpdateCheck();
+  void handleUpdateInstall();
   void handleSoundSelect();
   void handleSoundDelete();
   void handleSoundUploadData();

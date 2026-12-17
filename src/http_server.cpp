@@ -4,6 +4,7 @@
  */
 
 #include "http_server.h"
+#include "online_update.h"
 
 #include "config.h"
 #include "config_page_style.h"
@@ -95,6 +96,8 @@ void HttpServer::begin()
   server_.on(
       "/sounds/upload", HTTP_POST, [this]() { this->handleSoundUploadDone(); }, [this]() { this->handleSoundUploadData(); });
 
+  server_.on("/update/check", HTTP_POST, [this]() { this->handleUpdateCheck(); });
+  server_.on("/update/install", HTTP_POST, [this]() { this->handleUpdateInstall(); });
   server_.on(
       "/upload_firmware",
       HTTP_POST,
@@ -1047,6 +1050,13 @@ String HttpServer::buildFirmwareUpdateSection()
     <p style="color:#cbd5e1;font-size:0.95em;margin-bottom:16px;">Obecna wersja: <strong>)rawHTML";
   html += config::version;
   html += R"rawHTML(</strong></p>
+    <div style="margin-bottom:16px;">
+      <button type="button" id="upd-check-btn" onclick="checkUpdate()" style="width:100%;">Sprawdź aktualizację</button>
+      <div id="upd-status" style="font-size:14px;color:#94a3b8;margin-top:10px;"></div>
+      <div id="upd-notes" style="font-size:13px;color:#cbd5e1;margin-top:6px;"></div>
+      <button type="button" id="upd-install-btn" onclick="installUpdate()" style="width:100%;margin-top:10px;display:none;">Pobierz i zainstaluj</button>
+    </div>
+    <div style="font-size:13px;color:#94a3b8;margin-bottom:8px;">Albo wgraj plik ręcznie:</div>
     <div id="ota-drop" onclick="document.getElementById('ota-file').click()" style="border:2px dashed #94a3b8;border-radius:10px;padding:32px 20px;text-align:center;cursor:pointer;transition:.2s;user-select:none;box-sizing:border-box;margin-bottom:12px;">
       <div style="font-size:26px">📦</div>
       <div style="font-weight:600;margin:8px 0 4px">Kliknij lub przeciągnij plik .bin</div>
@@ -1290,6 +1300,30 @@ void HttpServer::handleRoot()
                       "});"
                       "});"
                       "})();"
+                      "function checkUpdate(){"
+                      "var st=document.getElementById('upd-status'),nt=document.getElementById('upd-notes'),"
+                      "ib=document.getElementById('upd-install-btn'),cb=document.getElementById('upd-check-btn');"
+                      "cb.disabled=true;ib.style.display='none';nt.textContent='';st.textContent='Sprawdzanie...';"
+                      "var x=new XMLHttpRequest();x.open('POST','/update/check');"
+                      "x.onload=function(){cb.disabled=false;try{var r=JSON.parse(x.responseText);"
+                      "if(r.status==='available'){st.textContent='Dostępna wersja '+r.version+'.';nt.textContent=r.notes||'';ib.style.display='';}"
+                      "else if(r.status==='up_to_date'){st.textContent='Masz najnowszą wersję ('+r.version+').';}"
+                      "else{st.textContent=r.message;}}catch(e){st.textContent='Błąd odpowiedzi';}};"
+                      "x.onerror=function(){cb.disabled=false;st.textContent='Błąd połączenia';};"
+                      "x.send();"
+                      "}"
+                      "function installUpdate(){"
+                      "var st=document.getElementById('upd-status'),ib=document.getElementById('upd-install-btn'),"
+                      "cb=document.getElementById('upd-check-btn');"
+                      "if(!confirm('Pobrać i zainstalować nową wersję? Urządzenie zrestartuje się.'))return;"
+                      "ib.disabled=true;cb.disabled=true;"
+                      "st.textContent='Pobieranie... to może potrwać minutę, nie zamykaj tej strony i nie odłączaj zasilania.';"
+                      "var x=new XMLHttpRequest();x.open('POST','/update/install');"
+                      "x.onload=function(){if(x.status===200){st.textContent='Sukces! Urządzenie restartuje się...';}"
+                      "else{st.textContent=x.responseText;ib.disabled=false;cb.disabled=false;}};"
+                      "x.onerror=function(){st.textContent='Połączenie przerwane. Jeśli urządzenie się zrestartowało, aktualizacja trwa.';};"
+                      "x.send();"
+                      "}"
                       "var otaFile=null;"
                       "var drop=document.getElementById('ota-drop');"
                       "document.getElementById('ota-file').onchange=function(e){setOtaFile(e.target.files[0]);};"
@@ -1327,6 +1361,58 @@ void HttpServer::handleRoot()
                       "</body></html>");
 
   server_.sendContent("");
+}
+
+/**
+ * @brief Handles POST /update/check - asks the update server about the newest version and answers with JSON.
+ */
+void HttpServer::handleUpdateCheck()
+{
+  const online_update::Check_result result = online_update::check();
+  JsonDocument doc;
+  const bool known = result.status == online_update::Check_status::available || result.status == online_update::Check_status::up_to_date;
+  doc["status"] = result.status == online_update::Check_status::available ? "available" :
+                  result.status == online_update::Check_status::up_to_date ? "up_to_date" : "error";
+  doc["message"] = online_update::describe(result.status);
+  if (known)
+  {
+    doc["version"] = result.manifest.version;
+    doc["notes"] = result.manifest.notes;
+  }
+  Logger::info("UPDATE", String("Check: ") + online_update::describe(result.status) + (result.detail.empty() ? "" : " (" + String(result.detail.c_str()) + ")"));
+  String out;
+  serializeJson(doc, out);
+  server_.send(200, "application/json; charset=utf-8", out);
+}
+
+/**
+ * @brief Handles POST /update/install - downloads the newest firmware to the SD card and restarts (the file is installed at start).
+ *        The manifest is read again here, the browser only asks for the installation.
+ */
+void HttpServer::handleUpdateInstall()
+{
+  const online_update::Check_result result = online_update::check();
+  if (result.status != online_update::Check_status::available)
+  {
+    server_.send(409, "text/plain; charset=utf-8", online_update::describe(result.status));
+    return;
+  }
+  if (upload_start_hook_)
+  {
+    upload_start_hook_();
+  }
+  Logger::info("UPDATE", "Downloading firmware " + String(result.manifest.version.c_str()));
+  const online_update::Download_status status = online_update::download(result.manifest);
+  if (status != online_update::Download_status::ok)
+  {
+    Logger::error("UPDATE", String("Download failed: ") + online_update::describe(status));
+    server_.send(500, "text/plain; charset=utf-8", online_update::describe(status));
+    return;
+  }
+  Logger::info("UPDATE", "Firmware downloaded and checked, restarting");
+  server_.send(200, "text/plain; charset=utf-8", "OK");
+  delay(500);
+  ESP.restart();
 }
 
 /**
